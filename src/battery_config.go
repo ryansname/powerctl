@@ -186,6 +186,7 @@ func BuildDynamicInverterConfig(battery2, battery3 BatteryConfig) DynamicInverte
 			GridStatusTopic:           "homeassistant/binary_sensor/home_sweet_home_grid_status_2/state",
 			ACFrequencyTopic:          topicACFrequency,
 			PowerwallSOCTopic:         "homeassistant/sensor/home_sweet_home_charge/state",
+			PowerwallSOCAvailTopic:    TopicPowerwallSOCAvailable,
 			DynamicAutoTopic:          TopicDynamicAutoState,
 			MultiplusSetpointCmdTopic: TopicInverter10SetpointCmd,
 			CarChargingEnabledTopic:   TopicCarChargingEnabledState,

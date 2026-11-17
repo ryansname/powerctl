@@ -58,8 +58,8 @@ func formatCombinedDebug(baseline BaselineDebugInfo, dynamic DynamicDebugInfo) s
 	if dynamic.B3DischargeMaxW < dynamicMaxDischargeW {
 		rows = append(rows, [2]string{"Discharge Limit", fmt.Sprintf("%.0fW", dynamic.B3DischargeMaxW)})
 	}
-	if dynamic.PWOffsetW > 0 {
-		rows = append(rows, [2]string{"PW+", fmt.Sprintf("%.0fW", dynamic.PWOffsetW)})
+	if dynamic.PWOffsetW != 0 {
+		rows = append(rows, [2]string{"PW Offset", fmt.Sprintf("%+.0fW", dynamic.PWOffsetW)})
 	}
 	if dynamic.ExportCapW < dynamicMaxDischargeW {
 		rows = append(rows, [2]string{"Export Limit", fmt.Sprintf("%.0fW", dynamic.ExportCapW)})

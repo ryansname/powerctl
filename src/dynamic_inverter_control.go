@@ -74,13 +74,6 @@ const (
 	b3DischargeLimitZeroSOC = 10.0
 	b3DischargeLimitFullSOC = 20.0
 
-	// pwOffsetMaxW is the extra discharge added to the intent when the Powerwall is fully low.
-	// pwOffsetFullSOC / pwOffsetZeroSOC bound the linear ramp: full offset at/below Full SOC,
-	// zero at/above Zero SOC. No hysteresis.
-	pwOffsetMaxW    = 500.0
-	pwOffsetFullSOC = 10.0
-	pwOffsetZeroSOC = 30.0
-
 	// cclOverflowHeadroomA is the target margin below CCL (in amps) that the Multiplus
 	// maintains by discharging when solar pushes battery current above CCL - margin.
 	cclOverflowHeadroomA = 5.0
@@ -221,7 +214,7 @@ type DynamicDebugInfo struct {
 	B3ChargeMaxW       float64 // max charge W from forecast charge limit (dynamicMaxChargeW when unrestricted)
 	B3ExpectedFinalKwh float64 // projected EOD B3 energy from current SOC + forecast battery-side solar (no powerhouse charging)
 	B3DischargeMaxW    float64 // max discharge W from B3 low-SOC taper (dynamicMaxDischargeW when unrestricted)
-	PWOffsetW          float64 // extra discharge W added to intent from the Powerwall-low offset
+	PWOffsetW          float64 // signed discharge W added to intent by the Powerwall balance offset
 	ExportCapW         float64 // max discharge W the whole-house export limit allows (dynamicMaxDischargeW when unrestricted)
 	// BusVoltage is the Multiplus reading driving VoltageCapW, the current
 	// discharge ceiling. Unlike the other fields these are reported
@@ -550,12 +543,41 @@ func b3SOCDischargeLimit(soc float64) DynamicModeConstraint {
 	}
 }
 
-// powerwallLowOffset returns extra discharge watts (positive) to add to the discharge intent
-// when the Powerwall is low: pwOffsetMaxW at pwOffsetFullSOC, ramping linearly to 0 at
-// pwOffsetZeroSOC, held flat outside that band. No hysteresis.
-func powerwallLowOffset(powerwallSOC float64) float64 {
-	fraction := clamp((pwOffsetZeroSOC-powerwallSOC)/(pwOffsetZeroSOC-pwOffsetFullSOC), 0, 1)
-	return pwOffsetMaxW * fraction
+// pwOffsetCurve maps Powerwall SOC (%, ascending) to the extra Multiplus discharge (W)
+// that balances the two batteries. It is open-loop on SOC, which moves far too slowly
+// (~1%/h per 100W) for the balance to oscillate; the Powerwall settles wherever the
+// offset matches its own draw, so cable losses are absorbed without being modelled.
+//   - 100%→95%: negative — back the Multiplus off so the Powerwall drains, keeping room
+//     to absorb generation when the grid drops (grid-off above 90% blocks discharge).
+//   - 95%→20%: small positive — cover losses, preferring to drain the big battery.
+//   - 20%→5%: steep — emergency recharge of the Powerwall.
+var pwOffsetCurve = []struct{ SOC, OffsetW float64 }{
+	{5, 5000},
+	{20, 500},
+	{40, 250},
+	{95, 0},
+	{100, -1000},
+}
+
+// powerwallOffset returns the signed discharge offset (W, positive = more Multiplus
+// discharge) for powerwallSOC, linearly interpolated along pwOffsetCurve and held flat
+// beyond its ends. No hysteresis. Zero when the SOC is unavailable: a dead bridge holds
+// its last reading, and acting on a frozen 5% would pin the Multiplus at full output.
+func powerwallOffset(powerwallSOC float64, available bool) float64 {
+	if !available {
+		return 0
+	}
+	c := pwOffsetCurve
+	if powerwallSOC <= c[0].SOC {
+		return c[0].OffsetW
+	}
+	for i := 1; i < len(c); i++ {
+		if powerwallSOC <= c[i].SOC {
+			f := (powerwallSOC - c[i-1].SOC) / (c[i].SOC - c[i-1].SOC)
+			return c[i-1].OffsetW + f*(c[i].OffsetW-c[i-1].OffsetW)
+		}
+	}
+	return c[len(c)-1].OffsetW
 }
 
 // carChargingSetpoint returns the desired Multiplus setpoint for car-charging mode
@@ -647,14 +669,11 @@ func calculateDynamicSetpoint(
 
 	intent, priority, carStatus := intentConstraint(input, state, busLoad)
 
-	// Powerwall-low offset: add extra discharge to the intent. Increases existing discharge;
-	// when charging/neutral it only reduces charge toward 0 and never forces net discharge.
-	pwOffset := powerwallLowOffset(input.PowerwallSOC)
-	if intent.Target < 0 {
-		intent.Target -= pwOffset
-	} else {
-		intent.Target = max(0, intent.Target-pwOffset)
-	}
+	// Powerwall balance offset: plain addition in both directions, so the setpoint stays
+	// continuous across the supply/charge boundary. The range constraints below still bound
+	// it — notably phChargeLimit, so a negative offset can never charge B3 from the house side.
+	pwOffset := powerwallOffset(input.PowerwallSOC, input.PowerwallSOCAvailable)
+	intent.Target -= pwOffset
 
 	tl := transferLimitConstraint(busLoad)
 	// Whole-house sell-back cap, independent of the powerhouse cable limit above:

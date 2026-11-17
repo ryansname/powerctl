@@ -60,6 +60,40 @@ func isDroppedValue(topic, value string) bool {
 	return false
 }
 
+// availabilityFlagTopics map a subscribed topic to an internal on/off flag tracking
+// whether its latest payload is a reading or an HA dropout. The reading itself
+// still holds its last value (see isDroppedValue), which suits workers that keep
+// acting on it; the flag is for those that must stop when the source has died.
+var availabilityFlagTopics = map[string]string{
+	PowerwallSOCTopic: TopicPowerwallSOCAvailable,
+}
+
+const (
+	availabilityFlagOn  = "on"
+	availabilityFlagOff = "off"
+)
+
+// incomingMessages turns one received payload into the SensorMessages to forward:
+// the reading unless it is a dropout, plus the topic's availability flag if it has one.
+func incomingMessages(topic, payload string) []SensorMessage {
+	value := inverterDropoutValue(topic, payload)
+	// TODO: Track how long sensors have been invalid and send notification
+	dropped := isDroppedValue(topic, value)
+
+	var msgs []SensorMessage
+	if flagTopic, ok := availabilityFlagTopics[topic]; ok {
+		flag := availabilityFlagOn
+		if dropped {
+			flag = availabilityFlagOff
+		}
+		msgs = append(msgs, SensorMessage{Topic: flagTopic, Value: flag})
+	}
+	if !dropped {
+		msgs = append(msgs, SensorMessage{Topic: topic, Value: value})
+	}
+	return msgs
+}
+
 // mqttWorker manages MQTT connection and forwards messages to routed channels.
 func mqttWorker(
 	ctx context.Context,
@@ -101,24 +135,12 @@ func mqttWorker(
 			ch := route.Channel
 			for _, topic := range route.Topics {
 				token := client.Subscribe(topic, 0, func(client mqtt.Client, msg mqtt.Message) {
-					value := inverterDropoutValue(msg.Topic(), string(msg.Payload()))
-
-					// Skip invalid values from HA - sensor has dropped out
-					// TODO: Track how long sensors have been invalid and send notification
-					// An empty payload is a retained-message delete (e.g. the state
-					// store's one-time retained clear), not a real reading.
-					if isDroppedValue(msg.Topic(), value) {
-						return
-					}
-
-					sensorMsg := SensorMessage{
-						Topic: msg.Topic(),
-						Value: value,
-					}
-					select {
-					case ch <- sensorMsg:
-					case <-ctx.Done():
-						return
+					for _, sensorMsg := range incomingMessages(msg.Topic(), string(msg.Payload())) {
+						select {
+						case ch <- sensorMsg:
+						case <-ctx.Done():
+							return
+						}
 					}
 				})
 

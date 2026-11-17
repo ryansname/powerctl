@@ -24,20 +24,21 @@ var noVoltLimit = safetyConstraint(false)
 
 func makeBaseDynamicInput() DynamicInput {
 	return DynamicInput{
-		HouseLoad:          1000,
-		Solar1Power:        0,
-		Solar2Power:        0,
-		Inverter1to9Power:  0,
-		MultiplusACPower:   0,
-		Battery3SOC:        65.0,
-		GridAvailable:      true,
-		ACFreqP100_5Min:    50.0,
-		PowerwallSOC:       50.0,
-		DynamicAutoEnabled: true,
-		Battery3CCL:        150.0,
-		Battery3Voltage:    53.0,
-		Battery3CapacityWh: 43500.0,
-		SolarMultiplier:    3.9,
+		HouseLoad:             1000,
+		Solar1Power:           0,
+		Solar2Power:           0,
+		Inverter1to9Power:     0,
+		MultiplusACPower:      0,
+		Battery3SOC:           65.0,
+		GridAvailable:         true,
+		ACFreqP100_5Min:       50.0,
+		PowerwallSOC:          95.0, // 0W balance offset, so other constraints are tested in isolation
+		PowerwallSOCAvailable: true,
+		DynamicAutoEnabled:    true,
+		Battery3CCL:           150.0,
+		Battery3Voltage:       53.0,
+		Battery3CapacityWh:    43500.0,
+		SolarMultiplier:       3.9,
 		// No DetailedForecast by default → solar "ended" → charge limit allows full rate,
 		// so charge-path tests behave as before. Forecast-specific tests set it explicitly.
 	}
@@ -815,35 +816,43 @@ func TestCalculateDynamic_B3DischargeLimit_AtZero_NoDischarge(t *testing.T) {
 	assert.InDelta(t, 0.0, setpoint, 0.001)
 }
 
-// --- powerwallLowOffset tests ---
+// --- powerwallOffset tests ---
 
-func TestPowerwallLowOffset_AtFull_MaxOffset(t *testing.T) {
-	assert.InDelta(t, pwOffsetMaxW, powerwallLowOffset(10), 0.001)
+func TestPowerwallOffset_CurvePoints(t *testing.T) {
+	for _, tc := range []struct{ soc, want float64 }{
+		{100, -1000},
+		{95, 0},
+		{40, 250},
+		{20, 500},
+		{5, 5000},
+	} {
+		assert.InDelta(t, tc.want, powerwallOffset(tc.soc, true), 0.001, "soc=%v", tc.soc)
+	}
 }
 
-func TestPowerwallLowOffset_BelowFull_MaxOffset(t *testing.T) {
-	assert.InDelta(t, pwOffsetMaxW, powerwallLowOffset(5), 0.001)
+func TestPowerwallOffset_Interpolates(t *testing.T) {
+	assert.InDelta(t, -500.0, powerwallOffset(97.5, true), 0.001)
+	assert.InDelta(t, 125.0, powerwallOffset(67.5, true), 0.001)
+	assert.InDelta(t, 375.0, powerwallOffset(30, true), 0.001)
+	assert.InDelta(t, 2750.0, powerwallOffset(12.5, true), 0.001)
 }
 
-func TestPowerwallLowOffset_Midpoint_HalfOffset(t *testing.T) {
-	assert.InDelta(t, pwOffsetMaxW*0.5, powerwallLowOffset(20), 0.001)
+func TestPowerwallOffset_HeldFlatBeyondEnds(t *testing.T) {
+	assert.InDelta(t, 5000.0, powerwallOffset(0, true), 0.001)
+	assert.InDelta(t, -1000.0, powerwallOffset(101, true), 0.001)
 }
 
-func TestPowerwallLowOffset_AtZero_NoOffset(t *testing.T) {
-	assert.InDelta(t, 0.0, powerwallLowOffset(30), 0.001)
-}
-
-func TestPowerwallLowOffset_AboveZero_NoOffset(t *testing.T) {
-	assert.InDelta(t, 0.0, powerwallLowOffset(40), 0.001)
+func TestPowerwallOffset_UnavailableIsZero(t *testing.T) {
+	assert.InDelta(t, 0.0, powerwallOffset(5, false), 0.001)
+	assert.InDelta(t, 0.0, powerwallOffset(100, false), 0.001)
 }
 
 func TestCalculateDynamic_PWOffset_AddsToSupplyDischarge(t *testing.T) {
-	// PW=15% → +375W. Supply wants 2000W discharge → total 2375W discharge.
+	// PW=30% → +375W. Supply wants 2000W discharge → total 2375W discharge.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
-	input.PowerwallSOC = 15
+	input.PowerwallSOC = 30
 	input.HouseLoad = 2000
-	input.Solar1Power = 0
 
 	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
 	assert.Equal(t, "Supply", debug.Priority)
@@ -851,39 +860,90 @@ func TestCalculateDynamic_PWOffset_AddsToSupplyDischarge(t *testing.T) {
 	assert.InDelta(t, 375.0, debug.PWOffsetW, 0.001)
 }
 
-func TestCalculateDynamic_PWOffset_ReducesChargeNotForcesDischarge(t *testing.T) {
-	// PW=10% → +500W offset. Charge surplus only 100W → reduced to 0, not flipped to discharge.
+func TestCalculateDynamic_PWOffset_ForcesDischargeThroughSurplus(t *testing.T) {
+	// PW=40% → +250W. 100W surplus (charge intent +100) → net 150W discharge, continuous
+	// across the supply/charge boundary rather than clamped at 0.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
-	input.PowerwallSOC = 10
+	input.PowerwallSOC = 40
 	input.HouseLoad = 0
-	input.Solar1Power = 100 // 100W surplus → small charge intent
+	input.Solar1Power = 100
+
+	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.Equal(t, priorityCharge, debug.Priority)
+	assert.InDelta(t, -150.0, setpoint, 0.001)
+}
+
+func TestCalculateDynamic_PWOffset_EmergencyBoundedByTransferLimit(t *testing.T) {
+	// PW=5% → +5000W, but 500W of inverters 1-9 leaves 4000W of cable headroom.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.PowerwallSOC = 5
+	input.HouseLoad = 1000
+	input.Inverter1to9Power = 500
+
+	setpoint, _ := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, -4000.0, setpoint, 0.001)
+}
+
+func TestCalculateDynamic_PWOffset_ReducesSupplyDischarge(t *testing.T) {
+	// PW=100% → -1000W. Supply wants 2500W → 1500W discharge; the Powerwall covers the rest.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.PowerwallSOC = 100
+	input.HouseLoad = 2500
+
+	setpoint, _ := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, -1500.0, setpoint, 0.001)
+}
+
+func TestCalculateDynamic_PWOffset_NegativeNeverChargesFromHouseSide(t *testing.T) {
+	// PW=100% → -1000W against a 500W load with no powerhouse generation: the target
+	// becomes +500W charge, but the Multiplus may only charge from powerhouse-side
+	// generation (none here), so it idles rather than pulling the Powerwall into B3.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.PowerwallSOC = 100
+	input.HouseLoad = 500
+	input.Solar2Power = 3000 // house-side generation must not count
 
 	setpoint, _ := calculateDynamicSetpoint(input, state, noVoltLimit)
 	assert.InDelta(t, 0.0, setpoint, 0.001)
 }
 
-func TestCalculateDynamic_PWOffset_ReducesLargeCharge(t *testing.T) {
-	// PW=10% → +500W. Charge surplus 1000W → reduced to 500W charge (still charging).
+func TestCalculateDynamic_PWOffset_NegativeChargeCappedAtPowerhouseGeneration(t *testing.T) {
+	// PW=100% → -1000W, 500W load, 300W inverters 1-9: target +800W charge, capped at the
+	// 300W generated on the powerhouse side.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
-	input.PowerwallSOC = 10
-	input.HouseLoad = 0
-	input.Solar1Power = 1000
+	input.PowerwallSOC = 100
+	input.HouseLoad = 500
+	input.Inverter1to9Power = 300
+
+	setpoint, _ := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, 300.0, setpoint, 0.001)
+}
+
+func TestCalculateDynamic_PWOffset_UnavailableSOCIgnored(t *testing.T) {
+	// A dead bridge holds its last reading (5%); the offset must not act on it.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.PowerwallSOC = 5
+	input.PowerwallSOCAvailable = false
+	input.HouseLoad = 2000
 
 	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
-	assert.Equal(t, priorityCharge, debug.Priority)
-	assert.InDelta(t, 500.0, setpoint, 0.001)
+	assert.InDelta(t, -2000.0, setpoint, 0.001)
+	assert.InDelta(t, 0.0, debug.PWOffsetW, 0.001)
 }
 
 func TestCalculateDynamic_PWOffset_CappedByB3DischargeLimit(t *testing.T) {
-	// PW=10% (+500W discharge wanted) but B3 SOC=10% → MaxDischarge=0 → no discharge.
+	// PW=10% (large discharge wanted) but B3 SOC=10% → MaxDischarge=0 → no discharge.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
 	input.PowerwallSOC = 10
 	input.Battery3SOC = 10
 	input.HouseLoad = 2000
-	input.Solar1Power = 0
 
 	setpoint, _ := calculateDynamicSetpoint(input, state, noVoltLimit)
 	assert.InDelta(t, 0.0, setpoint, 0.001)

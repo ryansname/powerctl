@@ -20,3 +20,21 @@ func TestInverterDropoutValue(t *testing.T) {
 	assert.True(t, isDroppedValue(energy3, inverterDropoutValue(energy3, "unavailable")))
 	assert.True(t, isDroppedValue(multiplus, inverterDropoutValue(multiplus, "unavailable")))
 }
+
+func TestIncomingMessages_PowerwallSOCAvailability(t *testing.T) {
+	assert.Equal(t, []SensorMessage{
+		{Topic: TopicPowerwallSOCAvailable, Value: "on"},
+		{Topic: PowerwallSOCTopic, Value: "42.1"},
+	}, incomingMessages(PowerwallSOCTopic, "42.1"))
+
+	// The dropout flips the flag but the reading itself is still held, not forwarded.
+	assert.Equal(t, []SensorMessage{
+		{Topic: TopicPowerwallSOCAvailable, Value: "off"},
+	}, incomingMessages(PowerwallSOCTopic, "unavailable"))
+}
+
+func TestIncomingMessages_NoFlagForOtherTopics(t *testing.T) {
+	const multiplus = "homeassistant/sensor/powerhouse_inverter_10_ac_power/state"
+	assert.Equal(t, []SensorMessage{{Topic: multiplus, Value: "-800"}}, incomingMessages(multiplus, "-800"))
+	assert.Empty(t, incomingMessages(multiplus, "unavailable"))
+}

@@ -19,6 +19,7 @@ type DynamicInputConfig struct {
 	GridStatusTopic           string
 	ACFrequencyTopic          string
 	PowerwallSOCTopic         string
+	PowerwallSOCAvailTopic    string // internal flag, not subscribed (see availabilityFlagTopics)
 	DynamicAutoTopic          string
 	MultiplusSetpointCmdTopic string
 	CarChargingEnabledTopic   string
@@ -50,6 +51,7 @@ type DynamicInput struct {
 	GridAvailable         bool
 	ACFreqP100_5Min       float64
 	PowerwallSOC          float64
+	PowerwallSOCAvailable bool // false while the bridge reports the SOC unavailable
 	DynamicAutoEnabled    bool
 	MultiplusSetpointCmd  float64
 	CarChargingEnabled    bool
@@ -190,6 +192,7 @@ func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInp
 		GridAvailable:         gridAvailable,
 		ACFreqP100_5Min:       data.GetPercentile(config.ACFrequencyTopic, P100, Window5Min),
 		PowerwallSOC:          data.GetFloat(config.PowerwallSOCTopic).Current,
+		PowerwallSOCAvailable: data.GetBoolean(config.PowerwallSOCAvailTopic),
 		DynamicAutoEnabled:    dynamicAutoEnabled,
 		MultiplusSetpointCmd:  data.GetFloat(config.MultiplusSetpointCmdTopic).Current,
 		CarChargingEnabled:    carChargingEnabled,

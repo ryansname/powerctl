@@ -326,6 +326,9 @@ var preSeededTopics = []SensorMessage{
 	// than letting it default to 0: at 0 the controller treats B3 as empty and
 	// refuses to discharge, stranding it. Real values override this on connect.
 	{Topic: "homeassistant/sensor/battery_3_state_of_charge/state", Value: "50"},
+	// Derived by mqttWorker from the PW2 SOC topic, never published. Seed off so the
+	// Powerwall offset stays disengaged until a real SOC reading has arrived.
+	{Topic: TopicPowerwallSOCAvailable, Value: availabilityFlagOff},
 	// The SmartIR lounge AC entity. Subscribing is the same as requiring (haTopics is
 	// statsWorker's expectedTopics) and statestream publishes on change without
 	// retaining, so a topic that stays quiet holds the startup gate shut and takes the

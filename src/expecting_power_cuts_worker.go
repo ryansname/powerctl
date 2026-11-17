@@ -15,6 +15,10 @@ const TopicExpectingPowerCutsState = "homeassistant/switch/powerctl_expecting_po
 // PowerwallSOCTopic is the Powerwall 2 state of charge topic.
 const PowerwallSOCTopic = "homeassistant/sensor/home_sweet_home_charge/state"
 
+// TopicPowerwallSOCAvailable is an internal flag (never on the broker) that mqttWorker
+// derives from PowerwallSOCTopic: off while the bridge reports the SOC unavailable.
+const TopicPowerwallSOCAvailable = "powerctl/internal/home_sweet_home_charge_available"
+
 // TopicHotWaterCylinderState is the state topic for the hot water cylinder switch.
 const TopicHotWaterCylinderState = "homeassistant/switch/hot_water_cylinder/state"
 
