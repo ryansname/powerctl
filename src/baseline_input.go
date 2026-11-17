@@ -1,6 +1,10 @@
 package main
 
-import "github.com/ryansname/powerctl/src/governor"
+import (
+	"time"
+
+	"github.com/ryansname/powerctl/src/governor"
+)
 
 // BaselineInputConfig holds the topics needed to extract BaselineInput from DisplayData.
 type BaselineInputConfig struct {
@@ -8,9 +12,9 @@ type BaselineInputConfig struct {
 	Battery2ChargeStateTopic string
 	Battery2VoltageTopic     string
 	Battery2EnergyTopic      string
+	Battery2SolarPowerTopics []string
 	Solar1PowerTopic         string
 	Solar2PowerTopic         string
-	HouseLoadTopic           string
 	GridStatusTopic          string
 	ACFrequencyTopic         string
 	ForecastRemainingTopic   string
@@ -27,10 +31,10 @@ type BaselineInput struct {
 	Battery2ChargeState string
 	Battery2Voltage     float64
 	Battery2EnergyWh    float64
+	Battery2SolarPower  float64 // W, Solar 5 (Battery 2's charger)
 	Solar1Power         float64
 	Solar1P90_15Min     float64
 	Solar2Power         float64
-	HouseLoad           float64
 	GridAvailable       bool
 	ACFrequency         float64
 	ACFreqP100_5Min     float64
@@ -40,6 +44,7 @@ type BaselineInput struct {
 	Battery3CCL         float64 // A, BMS charge current limit for Battery 3
 	PowerwallSOC        float64
 	ExpectingPowerCuts  bool
+	Now                 time.Time
 }
 
 // Topics returns all MQTT topics needed by the baseline controller.
@@ -51,7 +56,6 @@ func (c BaselineInputConfig) Topics() []string {
 		c.Battery2EnergyTopic,
 		c.Solar1PowerTopic,
 		c.Solar2PowerTopic,
-		c.HouseLoadTopic,
 		c.GridStatusTopic,
 		c.ACFrequencyTopic,
 		c.ForecastRemainingTopic,
@@ -61,6 +65,7 @@ func (c BaselineInputConfig) Topics() []string {
 		c.ExpectingPowerCutsTopic,
 	}
 	topics = append(topics, c.InverterStateTopics...)
+	topics = append(topics, c.Battery2SolarPowerTopics...)
 	return topics
 }
 
@@ -82,10 +87,10 @@ func ExtractBaselineInput(data DisplayData, config BaselineInputConfig) Baseline
 		Battery2ChargeState: data.GetString(config.Battery2ChargeStateTopic),
 		Battery2Voltage:     data.GetFloat(config.Battery2VoltageTopic).Current,
 		Battery2EnergyWh:    data.GetFloat(config.Battery2EnergyTopic).Current,
+		Battery2SolarPower:  data.SumTopics(config.Battery2SolarPowerTopics),
 		Solar1Power:         data.GetFloat(config.Solar1PowerTopic).Current,
 		Solar1P90_15Min:     data.GetPercentile(config.Solar1PowerTopic, P90, Window15Min),
 		Solar2Power:         data.GetFloat(config.Solar2PowerTopic).Current,
-		HouseLoad:           data.GetFloat(config.HouseLoadTopic).Current,
 		GridAvailable:       gridAvailable,
 		ACFrequency:         data.GetFloat(config.ACFrequencyTopic).Current,
 		ACFreqP100_5Min:     data.GetPercentile(config.ACFrequencyTopic, P100, Window5Min),
@@ -95,5 +100,6 @@ func ExtractBaselineInput(data DisplayData, config BaselineInputConfig) Baseline
 		Battery3CCL:         data.GetFloat(config.Battery3CCLTopic).Current,
 		PowerwallSOC:        data.GetFloat(config.PowerwallSOCTopic).Current,
 		ExpectingPowerCuts:  expectingPowerCuts,
+		Now:                 time.Now(),
 	}
 }

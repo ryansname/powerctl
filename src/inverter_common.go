@@ -10,6 +10,8 @@ import (
 
 const floatChargingState = "Float Charging"
 
+const bulkChargingState = "Bulk Charging"
+
 const (
 	modeBaseline = "Baseline"
 	modeSafety   = "Safety"

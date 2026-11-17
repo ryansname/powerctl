@@ -34,9 +34,9 @@ func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
 		Battery2ChargeStateTopic: testTopicB2Charge,
 		Battery2VoltageTopic:     testTopicB2Volt,
 		Battery2EnergyTopic:      testTopicB2Energy,
+		Battery2SolarPowerTopics: []string{"solar5p"},
 		Solar1PowerTopic:         testTopicSolar1,
 		Solar2PowerTopic:         testTopicSolar2,
-		HouseLoadTopic:           testTopicLoad,
 		GridStatusTopic:          testTopicGrid,
 		ACFrequencyTopic:         freqTopic,
 		ForecastRemainingTopic:   "forecastwh",
@@ -55,6 +55,7 @@ func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
 			testTopicB2Charge: makeStringTopic("Float Charging"),
 			testTopicB2Volt:   makeFloatTopic(52.1),
 			testTopicB2Energy: makeFloatTopic(8500),
+			"solar5p":         makeFloatTopic(650),
 			testTopicSolar1:   makeFloatTopic(1200),
 			testTopicSolar2:   makeFloatTopic(800),
 			testTopicLoad:     makeFloatTopic(1500),
@@ -85,10 +86,10 @@ func TestExtractBaselineInput(t *testing.T) {
 	assert.Equal(t, "Float Charging", input.Battery2ChargeState)
 	assert.InDelta(t, 52.1, input.Battery2Voltage, 0.001)
 	assert.InDelta(t, 8500.0, input.Battery2EnergyWh, 0.001)
+	assert.InDelta(t, 650.0, input.Battery2SolarPower, 0.001)
 	assert.InDelta(t, 1200.0, input.Solar1Power, 0.001)
 	assert.InDelta(t, 900.0, input.Solar1P90_15Min, 0.001)
 	assert.InDelta(t, 800.0, input.Solar2Power, 0.001)
-	assert.InDelta(t, 1500.0, input.HouseLoad, 0.001)
 	assert.True(t, input.GridAvailable)
 	assert.InDelta(t, 50.02, input.ACFrequency, 0.001)
 	assert.InDelta(t, 50.15, input.ACFreqP100_5Min, 0.001)

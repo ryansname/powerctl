@@ -13,6 +13,18 @@ import (
 // needed; below it the cable has to carry the surplus and the limit applies.
 const b3AbsorbingCCLAmps = 100.0
 
+// The baseline mode runs a fixed pair of inverters from Battery 2, latched. It engages
+// when Battery 2 reaches Float (so the pair is already on as overflow winds down, sparing
+// each inverter an extra warmup) or in the evening window. It releases in the day window
+// once Battery 2 is genuinely charging again: Solar 5 in Bulk above the threshold.
+// Otherwise it holds, so a cloudy morning can't re-engage it. Hours are local.
+const (
+	baselineEngageHour    = 17 // engage window 17:00-05:00
+	baselineReleaseHour   = 5  // release window 05:00-17:00
+	baselineReleaseSolarW = 500.0
+	baselineInverterPair  = 2
+)
+
 // BaselineInverterConfig holds configuration for the baseline inverter controller.
 type BaselineInverterConfig struct {
 	Input    BaselineInputConfig
@@ -20,7 +32,6 @@ type BaselineInverterConfig struct {
 
 	WattsPerInverter float64
 	MaxTransferPower float64
-	MaxBaselineWatts float64
 
 	OverflowSOCTurnOffStart float64
 	OverflowSOCTurnOffEnd   float64
@@ -39,8 +50,7 @@ type BaselineInverterState struct {
 
 	gridOffSolarMax    governor.RollingMinMax
 	battery2VoltageMin governor.RollingMinMax
-	houseLoadHourly    governor.RollingMinMax // 168-hour (7-day) window, hourly buckets
-	targetMinusSolar   governor.RollingMinMax // 60-minute window, 1-minute buckets
+	baselineEngaged    bool // overnight latch; starts released, so a restart follows the same rules
 
 	socLimit2      *governor.SteppedHysteresis
 	powerCutAllow2 *governor.SteppedHysteresis
@@ -58,31 +68,25 @@ type BaselineDebugInfo struct {
 	Battery2LowVoltage    bool
 	Battery2VoltageMin    float64
 	Battery2VoltageMaxInv int
-
-	BaselineTarget float64
-	BaselineUsed   float64
 }
 
-// calculateBaseline returns the baseline power request from the 7-day house load floor.
-// Updates the rolling windows in state as a side effect.
-func calculateBaseline(
-	houseLoad float64,
-	solar1 float64,
-	solar2 float64,
-	maxWatts float64,
-	state *BaselineInverterState,
-) PowerRequest {
-	state.houseLoadHourly.Update(houseLoad)
-	baselineTarget := state.houseLoadHourly.BucketMinPercentile(2)
-
-	targetMinusSolar := baselineTarget - solar1 - solar2
-	state.targetMinusSolar.Update(targetMinusSolar)
-	usedBaseline := max(0.0, state.targetMinusSolar.Min())
-
-	return PowerRequest{
-		Name:  modeBaseline,
-		Watts: min(usedBaseline, maxWatts),
+// calculateBaseline advances the baseline latch and returns its power request: the
+// inverter pair while engaged, nothing otherwise. Updates state as a side effect.
+func calculateBaseline(input BaselineInput, wattsPerInverter float64, state *BaselineInverterState) PowerRequest {
+	h := input.Now.Local().Hour()
+	engageWindow := h >= baselineEngageHour || h < baselineReleaseHour
+	switch {
+	case engageWindow || input.Battery2ChargeState == floatChargingState:
+		state.baselineEngaged = true
+	case !engageWindow && input.Battery2ChargeState == bulkChargingState && input.Battery2SolarPower > baselineReleaseSolarW:
+		state.baselineEngaged = false
 	}
+
+	watts := 0.0
+	if state.baselineEngaged {
+		watts = baselineInverterPair * wattsPerInverter
+	}
+	return PowerRequest{Name: modeBaseline, Watts: watts}
 }
 
 // selectBaselineMode computes the desired inverter count and debug info from a BaselineInput.
@@ -134,8 +138,7 @@ func selectBaselineMode(
 	}
 
 	perBattery := maxPowerRequest(overflow2, forecastExcess2)
-	baseline := calculateBaseline(input.HouseLoad, input.Solar1Power, input.Solar2Power, config.MaxBaselineWatts, state)
-	baselineTarget := state.houseLoadHourly.BucketMinPercentile(2)
+	baseline := calculateBaseline(input, config.WattsPerInverter, state)
 
 	selected := maxPowerRequest(perBattery, baseline)
 	selectedCount := calculateInverterCount(selected.Watts, config.WattsPerInverter)
@@ -172,8 +175,6 @@ func selectBaselineMode(
 			{Name: forecastExcess2.Name, Watts: forecastExcess2.Watts, Contributing: forecastContrib},
 			{Name: baseline.Name, Watts: baseline.Watts, Contributing: baselineContrib},
 		},
-		BaselineTarget: baselineTarget,
-		BaselineUsed:   baseline.Watts,
 	}
 
 	return selectedCount, debug
@@ -201,8 +202,6 @@ func baselineInverterControl(
 		},
 		gridOffSolarMax:    governor.NewRollingMinMax(60),
 		battery2VoltageMin: governor.NewRollingMinMax(15),
-		houseLoadHourly:    governor.NewRollingMinMaxHours(168),
-		targetMinusSolar:   governor.NewRollingMinMax(60),
 		socLimit2:          governor.NewSteppedHysteresis(b2Count, true, 15, 25, 12.5, 22.5),
 		powerCutAllow2:     governor.NewSteppedHysteresis(1, true, 53, 53, 47, 47),
 		lowVoltage2: governor.NewSteppedHysteresis(

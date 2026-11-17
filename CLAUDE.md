@@ -50,7 +50,7 @@ Goroutine-based with message passing via channels. All source code in `src/`.
 8. **baselineInverterControl** (src/baseline_inverter_control.go) - Manages Battery 2 inverters (1-9) with multiple modes:
    - **Overflow**: Float Charging + SOC hysteresis (ON: 95.75%→99.5%, OFF: 98.5%→95%)
    - **Forecast Excess**: Targets 100% battery by solar end using `excess_wh / hours_until_solar_end`
-   - **Baseline**: 7-day P2 of hourly house-load minimums minus solar (capped at 500W)
+   - **Baseline**: latched pair (2 inverters) — engages on B2 Float (so overflow hands straight over, no extra warmup) or 17:00–05:00; releases 05:00–17:00 once Solar 5 is Bulk Charging above 500W; holds otherwise (starts released on restart)
    - **Safety**: High frequency (>52.75Hz) or grid off + Powerwall >90% disables all
    - **SOC limits**: Battery 2 hysteresis (ON: 15%→25%, OFF: 12.5%→22.5%)
    - **Low voltage**: Graduated hysteresis on 15m min voltage (ON: 52→53V, OFF: 50.75→52V)
@@ -116,7 +116,7 @@ Goroutine-based with message passing via channels. All source code in `src/`.
 - **SteppedHysteresis**: Converts continuous values to discrete steps with separate enter/exit thresholds. Constructor: `NewSteppedHysteresis(steps, ascending, increaseStart, increaseEnd, decreaseStart, decreaseEnd)`. Call `Update(value)` to get current step.
   - Ascending mode (value↑ → step↑): Overflow, SOC Limits
   - Thresholds linearly interpolated from start→end for steps 1 through N
-- **RollingMinMax**: `NewRollingMinMax(minutes)`, `NewRollingMinMaxSeconds(seconds)`, `NewRollingMinMaxHours(hours)`. `BucketMinPercentile(p)` returns p-th percentile of per-bucket minimums (used by 7-day baseline).
+- **RollingMinMax**: `NewRollingMinMax(minutes)`, `NewRollingMinMaxSeconds(seconds)`, `NewRollingMinMaxHours(hours)`. `BucketMinPercentile(p)` returns p-th percentile of per-bucket minimums.
 
 ### Statistics Algorithm
 

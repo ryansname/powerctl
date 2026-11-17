@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/ryansname/powerctl/src/governor"
 	"github.com/stretchr/testify/assert"
@@ -27,7 +28,6 @@ func makeTestBaselineConfig() BaselineInverterConfig {
 		Battery2:                group,
 		WattsPerInverter:        255.0,
 		MaxTransferPower:        5000.0,
-		MaxBaselineWatts:        500.0,
 		OverflowSOCTurnOffStart: 98.5,
 		OverflowSOCTurnOffEnd:   95.0,
 		OverflowSOCTurnOnStart:  95.75,
@@ -51,8 +51,6 @@ func makeBlankBaselineState(config BaselineInverterConfig) *BaselineInverterStat
 		},
 		gridOffSolarMax:    governor.NewRollingMinMax(60),
 		battery2VoltageMin: governor.NewRollingMinMax(15),
-		houseLoadHourly:    governor.NewRollingMinMaxHours(168),
-		targetMinusSolar:   governor.NewRollingMinMax(60),
 		socLimit2:          governor.NewSteppedHysteresis(b2Count, true, 15, 25, 12.5, 22.5),
 		powerCutAllow2:     governor.NewSteppedHysteresis(1, true, 53, 53, 47, 47),
 		lowVoltage2: governor.NewSteppedHysteresis(
@@ -77,7 +75,6 @@ func makeBaselineInput() BaselineInput {
 		Solar1Power:         0,
 		Solar1P90_15Min:     0,
 		Solar2Power:         0,
-		HouseLoad:           0,
 		GridAvailable:       true,
 		ACFrequency:         50.0,
 		ACFreqP100_5Min:     50.0,
@@ -87,6 +84,7 @@ func makeBaselineInput() BaselineInput {
 		Battery3CCL:         150.0,
 		PowerwallSOC:        50.0,
 		ExpectingPowerCuts:  false,
+		Now:                 atLocal(12, 0), // day window: baseline latch stays released
 	}
 }
 
@@ -100,40 +98,89 @@ func findMode(modes []ModeState, name string) *ModeState {
 	return nil
 }
 
+// atLocal returns today's local time at hh:mm.
+func atLocal(hh, mm int) time.Time {
+	y, m, d := time.Now().Date()
+	return time.Date(y, m, d, hh, mm, 0, 0, time.Local)
+}
+
 // --- calculateBaseline tests ---
 
-func TestCalculateBaseline_ZeroHouseLoad(t *testing.T) {
-	config := makeTestBaselineConfig()
-	state := makeBlankBaselineState(config)
-
-	req := calculateBaseline(0, 0, 0, 500, state)
-	assert.Equal(t, modeBaseline, req.Name)
-	assert.InDelta(t, 0.0, req.Watts, 0.001)
+// latchStep is one reading fed to the baseline latch.
+type latchStep struct {
+	hh, mm      int
+	chargeState string
+	solar5      float64
 }
 
-func TestCalculateBaseline_CapAt500W(t *testing.T) {
-	config := makeTestBaselineConfig()
-	state := makeBlankBaselineState(config)
-
-	req := calculateBaseline(2000, 0, 0, 500, state)
-	assert.InDelta(t, 500.0, req.Watts, 0.001)
+// runLatch feeds steps through a fresh latch and returns the watts after each.
+func runLatch(steps ...latchStep) []float64 {
+	state := makeBlankBaselineState(makeTestBaselineConfig())
+	out := make([]float64, len(steps))
+	for i, st := range steps {
+		input := makeBaselineInput()
+		input.Now = atLocal(st.hh, st.mm)
+		input.Battery2ChargeState = st.chargeState
+		input.Battery2SolarPower = st.solar5
+		out[i] = calculateBaseline(input, 255, state).Watts
+	}
+	return out
 }
 
-func TestCalculateBaseline_SolarOffsets(t *testing.T) {
-	config := makeTestBaselineConfig()
-	state := makeBlankBaselineState(config)
+const notCharging = "Not charging"
 
-	// House load 800W, solar covers 600W → baseline needed = 200W
-	req := calculateBaseline(800, 400, 200, 500, state)
-	assert.InDelta(t, 200.0, req.Watts, 0.001)
+func TestCalculateBaseline_EngagesAt1700(t *testing.T) {
+	assert.Equal(t, []float64{0, 510}, runLatch(
+		latchStep{16, 59, bulkChargingState, 900},
+		latchStep{17, 0, bulkChargingState, 900}, // still generating: engages on time alone
+	))
 }
 
-func TestCalculateBaseline_SolarExceedsLoad(t *testing.T) {
-	config := makeTestBaselineConfig()
-	state := makeBlankBaselineState(config)
+func TestCalculateBaseline_EngagesOnFloat(t *testing.T) {
+	assert.Equal(t, []float64{0, 510}, runLatch(
+		latchStep{10, 0, "Absorption Charging", 1500},
+		latchStep{11, 9, floatChargingState, 1500},
+	))
+}
 
-	req := calculateBaseline(500, 400, 200, 500, state)
-	assert.InDelta(t, 0.0, req.Watts, 0.001)
+func TestCalculateBaseline_ReleasesOnceBattery2ChargingInBulk(t *testing.T) {
+	assert.Equal(t, []float64{510, 510, 510, 0}, runLatch(
+		latchStep{22, 0, notCharging, 0},
+		latchStep{4, 59, notCharging, 0},
+		latchStep{7, 0, bulkChargingState, 500}, // not yet above threshold
+		latchStep{8, 0, bulkChargingState, 600},
+	))
+}
+
+func TestCalculateBaseline_HighSolarOutsideBulkDoesNotRelease(t *testing.T) {
+	assert.Equal(t, []float64{510, 510}, runLatch(
+		latchStep{22, 0, notCharging, 0},
+		latchStep{9, 0, "Absorption Charging", 900},
+	))
+}
+
+func TestCalculateBaseline_MorningCloudDoesNotReengage(t *testing.T) {
+	assert.Equal(t, []float64{510, 0, 0}, runLatch(
+		latchStep{22, 0, notCharging, 0},
+		latchStep{8, 0, bulkChargingState, 600}, // released
+		latchStep{10, 0, bulkChargingState, 100},
+	))
+}
+
+func TestCalculateBaseline_EarlyMorningChargeDoesNotRelease(t *testing.T) {
+	assert.Equal(t, []float64{510, 510}, runLatch(
+		latchStep{22, 0, notCharging, 0},
+		latchStep{4, 30, bulkChargingState, 600}, // still the engage window
+	))
+}
+
+func TestCalculateBaseline_RestartFollowsLatchRules(t *testing.T) {
+	// Restart on a cloudy morning: day window, not Float, so it stays released.
+	assert.Equal(t, []float64{0}, runLatch(latchStep{10, 0, bulkChargingState, 100}))
+	// Restart during the afternoon Float: engages immediately.
+	assert.Equal(t, []float64{510}, runLatch(latchStep{14, 0, floatChargingState, 1500}))
+	// Restart at night: engages immediately.
+	assert.Equal(t, []float64{510}, runLatch(latchStep{3, 0, notCharging, 0}))
 }
 
 // --- selectBaselineMode tests ---
@@ -165,7 +212,7 @@ func TestSelectBaselineMode_BaselineContributes(t *testing.T) {
 	config := makeTestBaselineConfig()
 	state := makeBlankBaselineState(config)
 	input := makeBaselineInput()
-	input.HouseLoad = 1000 // 1000W capped at 500W → ceil(500/255) = 2 inverters
+	input.Now = atLocal(21, 0) // evening, no solar → pair engaged
 
 	count, debug := selectBaselineMode(input, config, state)
 	assert.Equal(t, 2, count)
@@ -173,7 +220,7 @@ func TestSelectBaselineMode_BaselineContributes(t *testing.T) {
 
 	baselineMode := findMode(debug.Modes, modeBaseline)
 	assert.NotNil(t, baselineMode)
-	assert.InDelta(t, 500.0, baselineMode.Watts, 0.001)
+	assert.InDelta(t, 510.0, baselineMode.Watts, 0.001)
 	assert.True(t, baselineMode.Contributing)
 }
 
@@ -183,7 +230,7 @@ func TestSelectBaselineMode_OverflowWins(t *testing.T) {
 	input := makeBaselineInput()
 	input.Battery2ChargeState = floatChargingState
 	input.Battery2SOC = 100.0
-	input.HouseLoad = 200 // Low house load → baseline < overflow
+	input.Now = atLocal(21, 0) // pair engaged, but overflow wants more
 
 	count, debug := selectBaselineMode(input, config, state)
 
