@@ -95,6 +95,8 @@ Goroutine-based with message passing via channels. All source code in `src/`.
 
 20. **loungeACWorker** (src/lounge_ac_worker.go) - Makes lounge AC commands stick. One IR command is a multi-message Zigbee transfer to a sleepy end device (~80% completion) and SmartIR reports success regardless, so a miss desyncs HA from the unit and re-asking the same value is deduped upstream and sends nothing. A desired change starts a fixed schedule, each step timed from the change: +5s `homeassistant.update_entity` on the WiFi entity, +7s re-send to the IR entity (SmartIR re-transmits every service call), +12s refresh again, +14s command the WiFi entity directly (terminal). Actual is compared to desired before every step and a match ends the sequence, so a command that landed costs no second IR frame. Both entity changes and every outgoing command are logged. 0.5C tolerance bridges the IR/WiFi step mismatch; fractional setpoints floor when sent. Spec: `specs/lounge-ac.md`
 
+21. **snapmakerCameraWorker** (src/snapmaker_camera_worker.go) - Keeps the Snapmaker U1 camera capturing while `sensor.snapmaker_u1_print_state` is `printing`: sends `camera.start_monitor` over Moonraker's websocket (HTTP JSON-RPC rejects it) every minute; stock firmware stops 6 min after the last call. Frames land at `/server/files/camera/monitor.jpg` (`/webcam/` is a dead stub). Host comes from the integration camera's `snapshot_url` attribute, so that entity must stay enabled. Live test: `-tags snapmaker_integration`
+
 ### Data Structures
 
 **DisplayData** (broadcast to all workers):

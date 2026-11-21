@@ -397,6 +397,7 @@ func main() {
 	haTopics = append(haTopics, PumpTopics()...)
 	haTopics = append(haTopics, LightsTopics()...)
 	haTopics = append(haTopics, LoungeACTopics()...)
+	haTopics = append(haTopics, SnapmakerCameraTopics()...)
 
 	// Sort and dedupe HA topics list
 	slices.Sort(haTopics)
@@ -635,6 +636,14 @@ func main() {
 
 	SafeGo(ctx, cancel, "tank-levels-worker", func(ctx context.Context) {
 		tankLevelsWorker(ctx, tankLevelsChan, mqttSender)
+	})
+
+	// Launch Snapmaker camera worker (keeps the U1's camera capturing while printing)
+	snapmakerCameraChan := make(chan DisplayData, 10)
+	downstreamChans = append(downstreamChans, snapmakerCameraChan)
+
+	SafeGo(ctx, cancel, "snapmaker-camera-worker", func(ctx context.Context) {
+		snapmakerCameraWorker(ctx, snapmakerCameraChan)
 	})
 
 	// Launch pump control worker (daily start check, low-level floor, full stop)

@@ -342,6 +342,11 @@ var preSeededTopics = []SensorMessage{
 	// tile worker already depends on its state topic arriving.
 	{Topic: TopicLoungeACIRState, Value: hvacModeUnknown},
 	{Topic: TopicLoungeACIRTemp, Value: "-1000"},
+	// A printer must never hold the startup gate shut. Both are retained today, but
+	// they vanish if the integration or its camera entity is removed or disabled;
+	// the sentinels read as "not printing, no host".
+	{Topic: TopicSnapmakerPrintState, Value: hvacModeUnknown},
+	{Topic: TopicSnapmakerSnapshotURL, Value: ""},
 }
 
 // Topics that should be initialized to 0.0 if not received within timeout
