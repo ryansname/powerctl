@@ -156,9 +156,9 @@ func TestFormatCombinedDebug_FreqLimitVisibility(t *testing.T) {
 		shown    bool
 	}{
 		{"in band", 50.8, 1460, -1000, true},
-		{"recovering, low", 50.1, 2500, -1000, true},
-		{"recovering, high and well above output", 50.1, 3500, -1000, false},
-		{"recovering, high but near output", 50.1, 3500, -3000, true},
+		{"latched, charging at entry", 50.8, 0, 500, true},
+		{"released, well above output", 50.1, 2500, -1000, false},
+		{"released, limiting", 50.1, 2500, -2400, true},
 		{"released and recovered", 50.1, dynamicMaxDischargeW, -1000, false},
 	} {
 		dynamic := DynamicDebugInfo{

@@ -84,14 +84,11 @@ func formatCombinedDebug(baseline BaselineDebugInfo, dynamic DynamicDebugInfo) s
 		rows = append(rows, [2]string{"Volt Limit", fmt.Sprintf("%.0fW", dynamic.VoltageCapW)})
 	}
 
-	// The frequency limit shows while the frequency is in its band, or once released
-	// while it is still recovering and either low (≤3kW, the voltage ceiling's base) or
-	// near the setpoint. A high limit climbing back well above the output says nothing.
-	// Zero frequency is an unset debug struct, not a reading.
-	freqNearSetpoint := -dynamic.Setpoint >= dynamic.FreqCapW*(1-constraintProximity)
-	freqActive := dynamic.GridFreqHz >= freqCapStartHz ||
-		dynamic.FreqCapW <= voltageCapBaseW ||
-		freqNearSetpoint
+	// The frequency limit shows while latched (frequency in its band) or while it is
+	// limiting the setpoint; a released limit climbing back above the output says
+	// nothing. Zero frequency is an unset debug struct, not a reading.
+	freqLimiting := -dynamic.Setpoint >= dynamic.FreqCapW*(1-constraintProximity)
+	freqActive := dynamic.GridFreqHz >= freqCapStartHz || freqLimiting
 	if dynamic.GridFreqHz > 0 && dynamic.FreqCapW < dynamicMaxDischargeW && freqActive {
 		limit := fmt.Sprintf("%.0fW", dynamic.FreqCapW)
 		if dynamic.FreqPrefW > 0 {
