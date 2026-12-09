@@ -173,17 +173,14 @@ const (
 
 	// --- frequency discharge limit -------------------------------------------
 	// Off-grid, the Powerwall raises frequency to curtail generation it cannot
-	// absorb. MaxDischarge follows a shifted hyperbola of smoothed grid frequency,
-	// 5kW at freqCapStartHz down to 0 at freqCapEndHz. Steep first so the
-	// Multiplus sheds ahead of AC-coupled PV — its shedding only lets the
-	// DC-coupled Solar 3/4 charge B3 or throttle, never trips anything — then a
-	// shallow tail so output fades rather than toggles. Below freqCapStartHz it
-	// never binds, so the grid's normal band is untouched.
-	freqCapStartHz = 50.25
-	freqCapEndHz   = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
-	// freqCapKneeHz is the hyperbola's k: smaller sheds more early. At 0.25 half
-	// output is gone by ~50.47Hz and ~300W remains at 52Hz.
-	freqCapKneeHz = 0.25
+	// absorb. MaxDischarge falls in a straight line with smoothed grid frequency,
+	// freqCapSlopeWPerHz down to 0 at freqCapEndHz: 3.5kW at 50Hz (about what the
+	// Multiplus runs to anyway), dynamicMaxDischargeW at 48.5Hz. Shedding the
+	// Multiplus only lets the DC-coupled Solar 3/4 charge B3 or throttle, never
+	// trips anything, and the slope is gentle enough that output fades rather
+	// than toggles.
+	freqCapEndHz       = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
+	freqCapSlopeWPerHz = 1000.0
 	// freqEMATau smooths the Multiplus frequency reading. It is quantised to a
 	// ~0.26Hz lattice (cycle-timed: ~9720/n Hz) and dithers between neighbouring
 	// points, so a time-weighted average recovers the frequency between them and
@@ -437,20 +434,11 @@ func stepVoltageCap(input DynamicInput, state *DynamicInverterState) DynamicMode
 	)
 }
 
-// frequencyCurveW is the discharge limit (W) for a grid frequency: dynamicMaxDischargeW
-// at or below freqCapStartHz, 0 at or above freqCapEndHz, and between them
-//
-//	k/(k+x) − k/(k+X)
-//	─────────────────    x = f − freqCapStartHz, X = freqCapEndHz − freqCapStartHz, k = freqCapKneeHz
-//	   1 − k/(k+X)
-//
-// a hyperbola shifted to reach exactly zero at the end of the band.
+// frequencyCurveW is the discharge limit (W) for a grid frequency: freqCapSlopeWPerHz
+// per Hz below freqCapEndHz, clamped to [0, dynamicMaxDischargeW]. No reading (0Hz)
+// therefore never binds.
 func frequencyCurveW(hz float64) float64 {
-	bandX := freqCapEndHz - freqCapStartHz
-	x := clamp(hz-freqCapStartHz, 0, bandX)
-	k := freqCapKneeHz
-	tail := k / (k + bandX)
-	return dynamicMaxDischargeW * (k/(k+x) - tail) / (1 - tail)
+	return clamp(freqCapSlopeWPerHz*(freqCapEndHz-hz), 0, dynamicMaxDischargeW)
 }
 
 // updateFrequencyCap steps the frequency discharge limit toward the curve at the

@@ -34,7 +34,7 @@ func makeBaseDynamicInput() DynamicInput {
 		Inverter1to9Power:      0,
 		MultiplusACPower:       0,
 		Battery3SOC:            65.0,
-		MultiplusACInFrequency: 50.0,
+		MultiplusACInFrequency: 48.5, // at/under 48.5Hz the frequency limit allows the full 5kW
 		PowerwallSOC:           95.0, // 0W balance offset, so other constraints are tested in isolation
 		PowerwallSOCAvailable:  true,
 		DynamicAutoEnabled:     true,
@@ -307,7 +307,7 @@ func TestCalculateDynamic_FreqLimit_TopOfBand_PreventsDischarge(t *testing.T) {
 }
 
 func TestCalculateDynamic_FreqLimit_MidBand_CapsDischarge(t *testing.T) {
-	// 50.75Hz → curve ≈ 1410W; a 3kW demand is cut to it.
+	// 50.75Hz → 2750W; a 3kW demand is cut to it.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
 	input.MultiplusACInFrequency = 50.75
@@ -315,7 +315,7 @@ func TestCalculateDynamic_FreqLimit_MidBand_CapsDischarge(t *testing.T) {
 
 	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
 	want := frequencyCurveW(50.75)
-	assert.InDelta(t, 1410, want, 1)
+	assert.InDelta(t, 2750, want, 0.001)
 	assert.InDelta(t, -want, setpoint, 0.001)
 	assert.InDelta(t, 50.75, debug.GridFreqHz, 0.001)
 }
@@ -1358,10 +1358,11 @@ func TestVoltageCap_RelaxesBelowTransferLimit(t *testing.T) {
 // --- frequency limit tests ---
 
 func TestFrequencyCurve_Shape(t *testing.T) {
-	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(50.10), 0.001) // normal dither point
-	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(freqCapStartHz), 0.001)
-	assert.InDelta(t, 2308, frequencyCurveW(50.5), 1)
-	assert.InDelta(t, 288, frequencyCurveW(52.0), 1)
+	// 1kW/Hz down to 0 at 53.5Hz.
+	assert.InDelta(t, 3500, frequencyCurveW(50.0), 0.001)
+	assert.InDelta(t, 2500, frequencyCurveW(51.0), 0.001)
+	assert.InDelta(t, 1500, frequencyCurveW(52.0), 0.001)
+	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(48.0), 0.001) // capped below 48.5Hz
 	assert.InDelta(t, 0.0, frequencyCurveW(freqCapEndHz), 0.001)
 	assert.InDelta(t, 0.0, frequencyCurveW(55.0), 0.001)
 	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(0), 0.001) // no reading never binds
@@ -1369,7 +1370,7 @@ func TestFrequencyCurve_Shape(t *testing.T) {
 
 func TestFrequencyCap_DropsImmediately_RelaxesAtRate(t *testing.T) {
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 50.0, 0)
+	updateFrequencyCap(state, 48.5, 48.5, 0)
 	assert.InDelta(t, dynamicMaxDischargeW, state.freqCapW, 0.001)
 
 	// Frequency jumps: the limit follows straight down, regardless of dt.
@@ -1378,7 +1379,7 @@ func TestFrequencyCap_DropsImmediately_RelaxesAtRate(t *testing.T) {
 
 	// Frequency recovers: the limit rises only at freqCapRelaxRateWps.
 	low := c.MaxDischarge
-	c = updateFrequencyCap(state, 50.0, 50.0, 2)
+	c = updateFrequencyCap(state, 48.5, 48.5, 2)
 	assert.InDelta(t, low+2*freqCapRelaxRateWps, c.MaxDischarge, 0.001)
 }
 
@@ -1402,7 +1403,7 @@ func TestFrequencyCap_RawPastZeroPoint_CutsWithoutSmoothing(t *testing.T) {
 }
 
 func TestCalculateDynamic_FreqLimit_RawSpikeCutsImmediately(t *testing.T) {
-	// The EMA has settled at 50Hz; a single raw 53.7Hz reading must still stop discharge.
+	// The EMA has settled at 48.5Hz; a single raw 53.7Hz reading must still stop discharge.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
 	input.HouseLoad = 3000
