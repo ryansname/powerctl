@@ -1344,56 +1344,56 @@ func TestVoltageCap_RelaxesBelowTransferLimit(t *testing.T) {
 // --- frequency limit tests ---
 
 func TestFrequencyLineFraction(t *testing.T) {
-	assert.InDelta(t, 1.0, frequencyLineFraction(freqCapStartHz), 0.001)
-	assert.InDelta(t, 0.5, frequencyLineFraction((freqCapStartHz+freqCapEndHz)/2), 0.001)
-	assert.InDelta(t, 0.0, frequencyLineFraction(freqCapEndHz), 0.001)
-	assert.InDelta(t, 0.0, frequencyLineFraction(55.0), 0.001)
+	assert.InDelta(t, 1.0, frequencyLineFraction(freqCapStartHz, freqCapStartHz), 0.001)
+	assert.InDelta(t, 0.5, frequencyLineFraction((freqCapStartHz+freqCapEndHz)/2, freqCapStartHz), 0.001)
+	assert.InDelta(t, 0.0, frequencyLineFraction(freqCapEndHz, freqCapStartHz), 0.001)
+	assert.InDelta(t, 0.0, frequencyLineFraction(55.0, freqCapStartHz), 0.001)
 }
 
 func TestFrequencyCap_ReleasedBelowStart(t *testing.T) {
 	state := &DynamicInverterState{}
 	for _, hz := range []float64{0, 49.8, 50.0, 50.10} { // no reading, PW2 wants charge, content, dither
-		c := updateFrequencyCap(state, hz, hz, 2000, 1)
+		c := updateFrequencyCap(state, hz, hz, 2000, freqCapStartHz, 1)
 		assert.InDelta(t, dynamicMaxDischargeW, c.MaxDischarge, 0.001, "%.2fHz", hz)
 	}
 }
 
 func TestFrequencyCap_LatchesActualOnEntry_FollowsLine(t *testing.T) {
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 50.0, 2000, 0)
+	updateFrequencyCap(state, 50.0, 50.0, 2000, freqCapStartHz, 0)
 
 	// Crossing in at 51Hz latches the 2kW being discharged: 2000 × 2.5/3.25.
-	c := updateFrequencyCap(state, 51.0, 51.0, 2000, 1)
+	c := updateFrequencyCap(state, 51.0, 51.0, 2000, freqCapStartHz, 1)
 	assert.InDelta(t, 2000*2.5/3.25, c.MaxDischarge, 0.001)
 	assert.InDelta(t, 2000, state.freqPrefW, 0.001)
 
 	// Output changes mid-event: Pref doesn't follow it.
-	c = updateFrequencyCap(state, 51.0, 51.0, 1200, 1)
+	c = updateFrequencyCap(state, 51.0, 51.0, 1200, freqCapStartHz, 1)
 	assert.InDelta(t, 2000*2.5/3.25, c.MaxDischarge, 0.001)
 
 	// Frequency eases within the band: the limit recovers along the line, never past Pref.
-	c = updateFrequencyCap(state, 50.25, 50.25, 1200, 60)
+	c = updateFrequencyCap(state, 50.25, 50.25, 1200, freqCapStartHz, 60)
 	assert.InDelta(t, 2000, c.MaxDischarge, 0.001)
 }
 
 func TestFrequencyCap_ChargingAtEntry_NoDischarge(t *testing.T) {
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 50.0, 0, 0)
-	c := updateFrequencyCap(state, 50.5, 50.5, 0, 1)
+	updateFrequencyCap(state, 50.0, 50.0, 0, freqCapStartHz, 0)
+	c := updateFrequencyCap(state, 50.5, 50.5, 0, freqCapStartHz, 1)
 	assert.InDelta(t, 0.0, c.MaxDischarge, 0.001)
 }
 
 func TestFrequencyCap_ReleaseRelaxesAtRate_ReentryRelatches(t *testing.T) {
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 50.0, 3000, 0)
-	low := updateFrequencyCap(state, 52.0, 52.0, 3000, 1).MaxDischarge // 3000 × 1.5/3.25
+	updateFrequencyCap(state, 50.0, 50.0, 3000, freqCapStartHz, 0)
+	low := updateFrequencyCap(state, 52.0, 52.0, 3000, freqCapStartHz, 1).MaxDischarge // 3000 × 1.5/3.25
 
 	// Back under the start: released, but the limit only rises at freqCapRelaxRateWps.
-	c := updateFrequencyCap(state, 50.2, 50.2, 1000, 2)
+	c := updateFrequencyCap(state, 50.2, 50.2, 1000, freqCapStartHz, 2)
 	assert.InDelta(t, low+2*freqCapRelaxRateWps, c.MaxDischarge, 0.001)
 
 	// Crossing in again latches the new actual output.
-	updateFrequencyCap(state, 50.25, 50.25, 1000, 1)
+	updateFrequencyCap(state, 50.25, 50.25, 1000, freqCapStartHz, 1)
 	assert.InDelta(t, 1000, state.freqPrefW, 0.001)
 }
 
@@ -1401,12 +1401,12 @@ func TestFrequencyCap_RawPastZeroPoint_CutsWithoutSmoothing(t *testing.T) {
 	// Smoothed frequency still low in the band, but one raw reading at/past the zero point
 	// cuts the limit straight to 0, then it relaxes at the normal rate.
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 50.0, 2000, 0)
+	updateFrequencyCap(state, 50.0, 50.0, 2000, freqCapStartHz, 0)
 
-	c := updateFrequencyCap(state, 50.8, 53.70, 2000, 1) // 53.70: first lattice point past 53.5
+	c := updateFrequencyCap(state, 50.8, 53.70, 2000, freqCapStartHz, 1) // 53.70: first lattice point past 53.5
 	assert.InDelta(t, 0.0, c.MaxDischarge, 0.001)
 
-	c = updateFrequencyCap(state, 50.8, 53.41, 2000, 1) // just under: back on the smoothed line
+	c = updateFrequencyCap(state, 50.8, 53.41, 2000, freqCapStartHz, 1) // just under: back on the smoothed line
 	assert.InDelta(t, freqCapRelaxRateWps, c.MaxDischarge, 0.001)
 }
 
@@ -1422,4 +1422,35 @@ func TestCalculateDynamic_FreqLimit_RawSpikeCutsImmediately(t *testing.T) {
 	assert.InDelta(t, 0.0, setpoint, 0.001)
 	assert.InDelta(t, 0.0, debug.FreqCapW, 0.001)
 	assert.Less(t, debug.GridFreqHz, freqCapEndHz) // smoothing alone wouldn't have cut
+}
+
+func TestFrequencyCapStart_GridOnNeedsAMuchHigherReading(t *testing.T) {
+	assert.InDelta(t, freqCapStartHz, frequencyCapStart(false), 0.001)
+	assert.InDelta(t, freqCapStartGridOnHz, frequencyCapStart(true), 0.001)
+
+	// Grid-on: a normal grid read as 50.36Hz on Inv10's lattice doesn't latch.
+	state := &DynamicInverterState{}
+	c := updateFrequencyCap(state, 50.36, 50.36, 20, frequencyCapStart(true), 1)
+	assert.InDelta(t, dynamicMaxDischargeW, c.MaxDischarge, 0.001)
+	assert.False(t, state.freqLatched)
+
+	// A real grid event past 51Hz does, along a line from there to 53.5Hz.
+	c = updateFrequencyCap(state, 52.25, 52.25, 2000, frequencyCapStart(true), 1)
+	assert.InDelta(t, 2000*0.5, c.MaxDischarge, 0.001)
+
+	// The grid drops mid-event: the start moves down, which only lowers the cap.
+	c = updateFrequencyCap(state, 52.25, 52.25, 2000, frequencyCapStart(false), 1)
+	assert.InDelta(t, 2000*1.25/3.25, c.MaxDischarge, 0.001)
+}
+
+func TestCalculateDynamic_FreqLimit_GridOnIgnoresLatticeNoise(t *testing.T) {
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.GridAvailable = true
+	input.HouseLoad = 3000
+	input.MultiplusACInFrequency = 50.36
+
+	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, -3000.0, setpoint, 0.001)
+	assert.False(t, debug.FreqLatched)
 }

@@ -183,6 +183,7 @@ func BuildDynamicInverterConfig(battery2, battery3 BatteryConfig) DynamicInverte
 			MultiplusACInFreqTopic:    topicMultiplusACInFrequency,
 			SitePowerTopic:            topicSitePower,
 			Battery3SOCTopic:          "homeassistant/sensor/" + strings.ReplaceAll(strings.ToLower(battery3.Name), " ", "_") + "_state_of_charge/state",
+			GridStatusTopic:           "homeassistant/binary_sensor/home_sweet_home_grid_status_2/state",
 			PowerwallSOCTopic:         "homeassistant/sensor/home_sweet_home_charge/state",
 			PowerwallSOCAvailTopic:    TopicPowerwallSOCAvailable,
 			DynamicAutoTopic:          TopicDynamicAutoState,

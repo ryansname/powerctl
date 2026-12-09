@@ -113,6 +113,7 @@ func makeDynamicDisplayData() (DisplayData, DynamicInputConfig) {
 		MultiplusACPowerTopic:   "multiplusac",
 		Battery3SOCTopic:        testTopicB3SOC,
 		MultiplusACInFreqTopic:  "multiplusfreq",
+		GridStatusTopic:         testTopicGrid,
 		PowerwallSOCTopic:       testTopicPWSOC,
 		PowerwallSOCAvailTopic:  "pwsocavail",
 		ForecastRemainingTopic:  "forecastremaining",
@@ -132,6 +133,7 @@ func makeDynamicDisplayData() (DisplayData, DynamicInputConfig) {
 			"multiplusac":       makeFloatTopic(-800),
 			testTopicB3SOC:      makeFloatTopic(65.0),
 			"multiplusfreq":     makeFloatTopic(50.1),
+			testTopicGrid:       makeBoolTopic(true, "on"),
 			testTopicPWSOC:      makeFloatTopic(88.0),
 			"pwsocavail":        makeBoolTopic(true, "on"),
 			"forecastremaining": makeFloatTopic(2500), // already Wh (statsWorker converts upstream)
@@ -152,6 +154,7 @@ func TestExtractDynamicInput(t *testing.T) {
 	assert.InDelta(t, -800.0, input.MultiplusACPower, 0.001)
 	assert.InDelta(t, 65.0, input.Battery3SOC, 0.001)
 	assert.InDelta(t, 50.1, input.MultiplusACInFrequency, 0.001)
+	assert.True(t, input.GridAvailable)
 	assert.InDelta(t, 88.0, input.PowerwallSOC, 0.001)
 	assert.True(t, input.PowerwallSOCAvailable)
 	assert.InDelta(t, 2500.0, input.ForecastRemainingWh, 0.001) // Wh, passed through

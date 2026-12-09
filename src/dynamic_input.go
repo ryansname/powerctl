@@ -17,6 +17,7 @@ type DynamicInputConfig struct {
 	MultiplusACInFreqTopic    string
 	SitePowerTopic            string
 	Battery3SOCTopic          string
+	GridStatusTopic           string
 	PowerwallSOCTopic         string
 	PowerwallSOCAvailTopic    string // internal flag, not subscribed (see availabilityFlagTopics)
 	DynamicAutoTopic          string
@@ -47,6 +48,7 @@ type DynamicInput struct {
 	Inverter1to9Power     float64
 	MultiplusACPower      float64
 	Battery3SOC           float64
+	GridAvailable         bool
 	PowerwallSOC          float64
 	PowerwallSOCAvailable bool // false while the bridge reports the SOC unavailable
 	DynamicAutoEnabled    bool
@@ -149,6 +151,7 @@ func (c DynamicInputConfig) Topics() []string {
 		c.MultiplusACInFreqTopic,
 		c.SitePowerTopic,
 		c.Battery3SOCTopic,
+		c.GridStatusTopic,
 		c.PowerwallSOCTopic,
 		c.DynamicAutoTopic,
 		c.MultiplusSetpointCmdTopic,
@@ -187,6 +190,7 @@ func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInp
 		Inverter1to9Power:     -data.SumTopics(config.Inverter1to9PowerTopics),
 		MultiplusACPower:      data.GetFloat(config.MultiplusACPowerTopic).Current,
 		Battery3SOC:           data.GetFloat(config.Battery3SOCTopic).Current,
+		GridAvailable:         data.GetBoolean(config.GridStatusTopic),
 		PowerwallSOC:          data.GetFloat(config.PowerwallSOCTopic).Current,
 		PowerwallSOCAvailable: data.GetBoolean(config.PowerwallSOCAvailTopic),
 		DynamicAutoEnabled:    dynamicAutoEnabled,

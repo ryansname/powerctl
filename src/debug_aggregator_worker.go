@@ -88,10 +88,10 @@ func formatCombinedDebug(baseline BaselineDebugInfo, dynamic DynamicDebugInfo) s
 	// limiting the setpoint; a released limit climbing back above the output says
 	// nothing. Zero frequency is an unset debug struct, not a reading.
 	freqLimiting := -dynamic.Setpoint >= dynamic.FreqCapW*(1-constraintProximity)
-	freqActive := dynamic.GridFreqHz >= freqCapStartHz || freqLimiting
+	freqActive := dynamic.FreqLatched || freqLimiting
 	if dynamic.GridFreqHz > 0 && dynamic.FreqCapW < dynamicMaxDischargeW && freqActive {
 		limit := fmt.Sprintf("%.0fW", dynamic.FreqCapW)
-		if dynamic.FreqPrefW > 0 {
+		if dynamic.FreqLatched {
 			limit = fmt.Sprintf("%.0f/%.0fW", dynamic.FreqCapW, dynamic.FreqPrefW)
 		}
 		rows = append(rows, [2]string{"Freq Limit", limit})

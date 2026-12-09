@@ -174,17 +174,23 @@ const (
 	// --- frequency discharge limit -------------------------------------------
 	// Off-grid, the Powerwall raises frequency to curtail generation it cannot
 	// absorb. Modelled on the AS/NZS 4777.2 over-frequency response: when smoothed
-	// frequency reaches freqCapStartHz, the actual discharge at that moment is
+	// frequency reaches the start, the actual discharge at that moment is
 	// latched as Pref, and while above it MaxDischarge follows a straight line from
 	// Pref down to 0 at freqCapEndHz. Starting from real output there is no step
 	// and every Hz sheds the same share, whatever the Multiplus was doing; within
 	// the band the limit can recover along the line but never past Pref, so load
-	// that grows mid-event lands on the Powerwall. Below freqCapStartHz it is
-	// released (the Powerwall sits at ~49.8Hz wanting charge, ~50Hz content).
+	// that grows mid-event lands on the Powerwall. Below the start it is released.
+	// Off-grid the start is freqCapStartHz: the Powerwall holds ~49.8Hz wanting
+	// charge and ~50Hz content, and Primo derates from 50.25Hz, so the Multiplus
+	// sheds alongside it. Grid-on the grid sets frequency and shedding achieves
+	// nothing, but Inv10's ~0.26Hz steps read a normal 50.1Hz grid as 50.36Hz often
+	// enough to latch at 50.25; freqCapStartGridOnHz still catches a real grid event,
+	// and a sudden outage latches as soon as the grid is seen off.
 	// Shedding the Multiplus only lets the DC-coupled Solar 3/4 charge B3 or
 	// throttle, never trips anything.
-	freqCapStartHz = 50.25
-	freqCapEndHz   = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
+	freqCapStartHz       = 50.25
+	freqCapStartGridOnHz = 51.0
+	freqCapEndHz         = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
 	// freqEMATau smooths the Multiplus frequency reading. It is quantised to a
 	// ~0.26Hz lattice (cycle-timed: ~9720/n Hz) and dithers between neighbouring
 	// points, so a time-weighted average recovers the frequency between them and
@@ -224,7 +230,7 @@ type DynamicInverterState struct {
 	freqCapW    float64
 	freqCapInit bool
 	freqCapAt   time.Time
-	// freqPrefW is the discharge latched as the frequency crossed freqCapStartHz;
+	// freqPrefW is the discharge latched as the frequency crossed the start;
 	// freqLatched is whether one is held.
 	freqPrefW   float64
 	freqLatched bool
@@ -256,7 +262,8 @@ type DynamicDebugInfo struct {
 	CableNetW   float64 // W, measured cable flow feeding the same ceiling as a failsafe
 	GridFreqHz  float64 // Hz, smoothed Multiplus AC-in frequency driving FreqCapW
 	FreqCapW    float64 // W, current discharge limit from the frequency curve
-	FreqPrefW   float64 // W, discharge latched when the frequency crossed into the band; 0 once released
+	FreqPrefW   float64 // W, discharge latched when the frequency crossed into the band
+	FreqLatched bool    // a Pref is held (frequency in the band)
 }
 
 // DynamicModeConstraint encodes a mode's desired setpoint and its allowed range.
@@ -443,13 +450,22 @@ func stepVoltageCap(input DynamicInput, state *DynamicInverterState) DynamicMode
 	)
 }
 
-// frequencyLineFraction is the share of Pref allowed at a frequency inside the band:
-// 1 at freqCapStartHz, 0 at freqCapEndHz and beyond.
-func frequencyLineFraction(hz float64) float64 {
-	return clamp((freqCapEndHz-hz)/(freqCapEndHz-freqCapStartHz), 0, 1)
+// frequencyCapStart is where the frequency limit latches: freqCapStartHz off-grid,
+// freqCapStartGridOnHz while the grid is up.
+func frequencyCapStart(gridAvailable bool) float64 {
+	if gridAvailable {
+		return freqCapStartGridOnHz
+	}
+	return freqCapStartHz
 }
 
-// updateFrequencyCap steps the frequency discharge limit. At or above freqCapStartHz
+// frequencyLineFraction is the share of Pref allowed at a frequency inside the band:
+// 1 at startHz, 0 at freqCapEndHz and beyond.
+func frequencyLineFraction(hz, startHz float64) float64 {
+	return clamp((freqCapEndHz-hz)/(freqCapEndHz-startHz), 0, 1)
+}
+
+// updateFrequencyCap steps the frequency discharge limit. At or above startHz
 // (smoothed) it latches the current actual discharge as Pref on entry and targets
 // Pref along the line; below it, it releases to dynamicMaxDischargeW. The limit
 // moves down at once and up at no more than freqCapRelaxRateWps, so a reading
@@ -462,15 +478,16 @@ func updateFrequencyCap(
 	smoothedHz float64,
 	rawHz float64,
 	actualDischargeW float64,
+	startHz float64,
 	dt float64,
 ) DynamicModeConstraint {
 	target := dynamicMaxDischargeW
-	if smoothedHz >= freqCapStartHz {
+	if smoothedHz >= startHz {
 		if !state.freqLatched {
 			state.freqPrefW = clamp(actualDischargeW, 0, dynamicMaxDischargeW)
 			state.freqLatched = true
 		}
-		target = state.freqPrefW * frequencyLineFraction(smoothedHz)
+		target = state.freqPrefW * frequencyLineFraction(smoothedHz, startHz)
 	} else {
 		state.freqLatched = false
 	}
@@ -483,14 +500,6 @@ func updateFrequencyCap(
 	}
 	state.freqCapW = min(target, state.freqCapW+freqCapRelaxRateWps*dt)
 	return DynamicModeConstraint{MaxDischarge: state.freqCapW, MaxCharge: dynamicMaxChargeW}
-}
-
-// freqPrefDebug is the latched Pref while one is held, else 0.
-func freqPrefDebug(state *DynamicInverterState) float64 {
-	if !state.freqLatched {
-		return 0
-	}
-	return state.freqPrefW
 }
 
 // frequencyCapDt is voltageCapDt for the frequency limit's own step clock.
@@ -756,6 +765,7 @@ func calculateDynamicSetpoint(
 		gridFreq,
 		input.MultiplusACInFrequency,
 		max(0, -input.MultiplusACPower),
+		frequencyCapStart(input.GridAvailable),
 		frequencyCapDt(state, time.Now()),
 	)
 
@@ -858,7 +868,8 @@ func calculateDynamicSetpoint(
 		CableNetW:       input.PowerhouseNetPower,
 		GridFreqHz:      gridFreq,
 		FreqCapW:        freq.MaxDischarge,
-		FreqPrefW:       freqPrefDebug(state),
+		FreqPrefW:       state.freqPrefW,
+		FreqLatched:     state.freqLatched,
 		// Projected EOD energy if only battery-side solar charges B3 (no powerhouse charging):
 		// current stored energy + forecast solar, in kWh.
 		B3ExpectedFinalKwh: (input.Battery3SOC/100*input.Battery3CapacityWh + input.SolarMultiplier*input.ForecastRemainingWh) / 1000,
