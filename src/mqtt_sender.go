@@ -754,14 +754,15 @@ func (s *MQTTSender) CreateMultiplusACInFrequencyEntity() error {
 	}
 
 	type haSensorConfig struct {
-		Name          string         `json:"name"`
-		UniqueId      string         `json:"unique_id"`
-		StateTopic    string         `json:"state_topic"`
-		ValueTemplate string         `json:"value_template"`
-		UnitOfMeasure string         `json:"unit_of_measurement"`
-		DeviceClass   string         `json:"device_class"`
-		StateClass    string         `json:"state_class"`
-		Device        haDeviceConfig `json:"device"`
+		Name             string         `json:"name"`
+		UniqueId         string         `json:"unique_id"`
+		StateTopic       string         `json:"state_topic"`
+		ValueTemplate    string         `json:"value_template"`
+		UnitOfMeasure    string         `json:"unit_of_measurement"`
+		DeviceClass      string         `json:"device_class"`
+		StateClass       string         `json:"state_class"`
+		DisplayPrecision int            `json:"suggested_display_precision,omitempty"`
+		Device           haDeviceConfig `json:"device"`
 	}
 
 	config := haSensorConfig{
@@ -772,6 +773,8 @@ func (s *MQTTSender) CreateMultiplusACInFrequencyEntity() error {
 		UnitOfMeasure: "Hz",
 		DeviceClass:   "frequency",
 		StateClass:    stateClassMeasurement,
+		// Precision only takes at registration; an existing entity keeps its own.
+		DisplayPrecision: 2,
 		Device: haDeviceConfig{
 			Identifiers: []string{deviceIDInverter10},
 			Name:        deviceNameInverter10,
