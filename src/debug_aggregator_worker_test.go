@@ -147,3 +147,30 @@ func TestFormatCombinedDebug_ExportLimitShownWhenBinding(t *testing.T) {
 		t.Errorf("expected export limit in output, got:\n%s", out)
 	}
 }
+
+func TestFormatCombinedDebug_FreqLimitVisibility(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hz, capW float64
+		setpoint float64
+		shown    bool
+	}{
+		{"in band", 50.8, 1460, -1000, true},
+		{"recovering, low", 50.1, 2500, -1000, true},
+		{"recovering, high and well above output", 50.1, 3500, -1000, false},
+		{"recovering, high but near output", 50.1, 3500, -3000, true},
+		{"released and recovered", 50.1, dynamicMaxDischargeW, -1000, false},
+	} {
+		dynamic := DynamicDebugInfo{
+			Auto:       true,
+			Setpoint:   tc.setpoint,
+			ExportCapW: dynamicMaxDischargeW,
+			GridFreqHz: tc.hz,
+			FreqCapW:   tc.capW,
+		}
+		out := formatCombinedDebug(BaselineDebugInfo{}, dynamic)
+		if strings.Contains(out, "Freq Limit") != tc.shown {
+			t.Errorf("%s: want shown=%v, got:\n%s", tc.name, tc.shown, out)
+		}
+	}
+}
