@@ -173,12 +173,14 @@ const (
 
 	// --- frequency discharge limit -------------------------------------------
 	// Off-grid, the Powerwall raises frequency to curtail generation it cannot
-	// absorb. MaxDischarge falls in a straight line with smoothed grid frequency,
-	// freqCapSlopeWPerHz down to 0 at freqCapEndHz: 3.5kW at 50Hz (about what the
-	// Multiplus runs to anyway), dynamicMaxDischargeW at 48.5Hz. Shedding the
-	// Multiplus only lets the DC-coupled Solar 3/4 charge B3 or throttle, never
-	// trips anything, and the slope is gentle enough that output fades rather
-	// than toggles.
+	// absorb. From freqCapStartHz, MaxDischarge falls in a straight line with smoothed
+	// grid frequency, freqCapSlopeWPerHz down to 0 at freqCapEndHz (3.25kW at the
+	// start, under what the Multiplus usually runs to, so the step from unlimited
+	// rarely bites). Below the start it never binds: the Powerwall sits at ~49.8Hz
+	// when it wants charge and ~50Hz when content. Shedding the Multiplus only lets
+	// the DC-coupled Solar 3/4 charge B3 or throttle, never trips anything, and the
+	// slope is gentle enough that output fades rather than toggles.
+	freqCapStartHz     = 50.25
 	freqCapEndHz       = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
 	freqCapSlopeWPerHz = 1000.0
 	// freqEMATau smooths the Multiplus frequency reading. It is quantised to a
@@ -434,10 +436,13 @@ func stepVoltageCap(input DynamicInput, state *DynamicInverterState) DynamicMode
 	)
 }
 
-// frequencyCurveW is the discharge limit (W) for a grid frequency: freqCapSlopeWPerHz
-// per Hz below freqCapEndHz, clamped to [0, dynamicMaxDischargeW]. No reading (0Hz)
-// therefore never binds.
+// frequencyCurveW is the discharge limit (W) for a grid frequency: dynamicMaxDischargeW
+// below freqCapStartHz (so no reading, 0Hz, never binds), then freqCapSlopeWPerHz per Hz
+// below freqCapEndHz, and 0 past it.
 func frequencyCurveW(hz float64) float64 {
+	if hz < freqCapStartHz {
+		return dynamicMaxDischargeW
+	}
 	return clamp(freqCapSlopeWPerHz*(freqCapEndHz-hz), 0, dynamicMaxDischargeW)
 }
 
