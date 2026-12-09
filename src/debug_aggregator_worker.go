@@ -88,7 +88,7 @@ func formatCombinedDebug(baseline BaselineDebugInfo, dynamic DynamicDebugInfo) s
 	if dynamic.GridFreqHz > 0 && dynamic.FreqCapW < dynamicMaxDischargeW {
 		limit := fmt.Sprintf("%.0fW", dynamic.FreqCapW)
 		if dynamic.FreqPrefW > 0 {
-			limit = fmt.Sprintf("%.0fW of %.0fW", dynamic.FreqCapW, dynamic.FreqPrefW)
+			limit = fmt.Sprintf("%.0f/%.0fW", dynamic.FreqCapW, dynamic.FreqPrefW)
 		}
 		rows = append(rows, [2]string{"Freq Limit", limit})
 	}
