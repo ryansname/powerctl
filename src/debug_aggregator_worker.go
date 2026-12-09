@@ -86,7 +86,6 @@ func formatCombinedDebug(baseline BaselineDebugInfo, dynamic DynamicDebugInfo) s
 
 	// Zero frequency is an unset debug struct, not a reading; the curve never binds there.
 	if dynamic.GridFreqHz > 0 && dynamic.FreqCapW < dynamicMaxDischargeW {
-		rows = append(rows, [2]string{"Grid Hz", fmt.Sprintf("%.2fHz", dynamic.GridFreqHz)})
 		rows = append(rows, [2]string{"Freq Limit", fmt.Sprintf("%.0fW", dynamic.FreqCapW)})
 	}
 
