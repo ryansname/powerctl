@@ -38,10 +38,9 @@ func TestFormatCombinedDebug_Normal(t *testing.T) {
 
 func TestFormatCombinedDebug_B2Safety(t *testing.T) {
 	baseline := BaselineDebugInfo{
-		SafetyReason:  "High frequency",
-		ACFreqCurrent: 53.1,
-		ACFreqP100:    53.2,
-		PowerwallSOC:  45.0,
+		SafetyReason: "High frequency",
+		ACFreqP100:   53.2,
+		PowerwallSOC: 45.0,
 	}
 	dynamic := DynamicDebugInfo{
 		Auto:     false,

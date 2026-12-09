@@ -13,6 +13,7 @@ func makeTestDynamicState() *DynamicInverterState {
 		houseLoadMax:        governor.NewRollingMinMaxSeconds(60),
 		houseSideGeneration: governor.NewRollingMinMaxSeconds(60),
 		cvlVoltageEMA:       governor.NewEMA(cvlVoltageEMATau),
+		freqEMA:             governor.NewEMA(freqEMATau),
 		mp2PowerMax:         governor.NewRollingMinMaxSeconds(mp2PowerLagWindowSeconds),
 	}
 }
@@ -20,25 +21,27 @@ func makeTestDynamicState() *DynamicInverterState {
 // noVoltLimit isolates the other constraints from the voltage ceiling, which
 // starts bounded to the (idle) Multiplus output and so would cap every
 // discharge test at the at-limit margin.
-var noVoltLimit = safetyConstraint(false)
+var noVoltLimit = DynamicModeConstraint{MaxDischarge: dynamicMaxDischargeW, MaxCharge: dynamicMaxChargeW}
+
+// noDischarge is a range constraint forbidding discharge, as the frequency limit does at the top of its band.
+var noDischarge = DynamicModeConstraint{MaxDischarge: 0, MaxCharge: dynamicMaxChargeW}
 
 func makeBaseDynamicInput() DynamicInput {
 	return DynamicInput{
-		HouseLoad:             1000,
-		Solar1Power:           0,
-		Solar2Power:           0,
-		Inverter1to9Power:     0,
-		MultiplusACPower:      0,
-		Battery3SOC:           65.0,
-		GridAvailable:         true,
-		ACFreqP100_5Min:       50.0,
-		PowerwallSOC:          95.0, // 0W balance offset, so other constraints are tested in isolation
-		PowerwallSOCAvailable: true,
-		DynamicAutoEnabled:    true,
-		Battery3CCL:           150.0,
-		Battery3Voltage:       53.0,
-		Battery3CapacityWh:    43500.0,
-		SolarMultiplier:       3.9,
+		HouseLoad:              1000,
+		Solar1Power:            0,
+		Solar2Power:            0,
+		Inverter1to9Power:      0,
+		MultiplusACPower:       0,
+		Battery3SOC:            65.0,
+		MultiplusACInFrequency: 50.0,
+		PowerwallSOC:           95.0, // 0W balance offset, so other constraints are tested in isolation
+		PowerwallSOCAvailable:  true,
+		DynamicAutoEnabled:     true,
+		Battery3CCL:            150.0,
+		Battery3Voltage:        53.0,
+		Battery3CapacityWh:     43500.0,
+		SolarMultiplier:        3.9,
 		// No DetailedForecast by default → solar "ended" → charge limit allows full rate,
 		// so charge-path tests behave as before. Forecast-specific tests set it explicitly.
 	}
@@ -122,12 +125,11 @@ func TestCCLOverflow_HigherDemandPassesThrough(t *testing.T) {
 	assert.InDelta(t, -1000.0, got, 0.001)
 }
 
-func TestCCLOverflow_Safety_NoForcedDischarge(t *testing.T) {
-	// Safety blocks discharge (MaxDischarge=0). CCL overflow wants discharge.
-	// Transfer limit wins: lo=0, hi=-265 → lo>hi → clamp returns lo=0 (charge, not discharge).
+func TestCCLOverflow_FreqLimit_NoForcedDischarge(t *testing.T) {
+	// Frequency limit at 0 blocks discharge. CCL overflow wants discharge.
+	// lo=0, hi=-265 → lo>hi → clamp returns lo=0: the limit wins and the MPPTs throttle.
 	c := cclOverflowConstraint(40, 40, 80, 53) // MinDischarge=265W
-	sfty := safetyConstraint(true)             // MaxDischarge=0
-	got := DynamicModeConstraint{MaxDischarge: dynamicMaxDischargeW, MaxCharge: dynamicMaxChargeW}.add(sfty).add(c).Setpoint()
+	got := DynamicModeConstraint{MaxDischarge: dynamicMaxDischargeW, MaxCharge: dynamicMaxChargeW}.add(noDischarge).add(c).Setpoint()
 	assert.InDelta(t, 0.0, got, 0.001)
 }
 
@@ -240,11 +242,10 @@ func TestCVLOverflow_OverridesChargeIntent(t *testing.T) {
 	assert.InDelta(t, -1000.0, got, 0.001)
 }
 
-func TestCVLOverflow_Safety_NoForcedDischarge(t *testing.T) {
-	// Safety (MaxDischarge=0) wins over CVL MinDischarge via lo>hi tie-break.
+func TestCVLOverflow_FreqLimit_NoForcedDischarge(t *testing.T) {
+	// Frequency limit at 0 wins over CVL MinDischarge via lo>hi tie-break.
 	c := cvlOverflowConstraint(55.2, 55.2, 1000)
-	sfty := safetyConstraint(true)
-	got := DynamicModeConstraint{MaxDischarge: dynamicMaxDischargeW, MaxCharge: dynamicMaxChargeW}.add(sfty).add(c).Setpoint()
+	got := DynamicModeConstraint{MaxDischarge: dynamicMaxDischargeW, MaxCharge: dynamicMaxChargeW}.add(noDischarge).add(c).Setpoint()
 	assert.InDelta(t, 0.0, got, 0.001)
 }
 
@@ -293,45 +294,57 @@ func TestCVLOverflow_ChargeTaper_ZeroAtRampStart(t *testing.T) {
 
 // --- calculateDynamicSetpoint tests ---
 
-func TestCalculateDynamic_Safety_HighFreq_PreventsDischarge(t *testing.T) {
-	// High freq: safety clamps discharge to 0; house load would normally request discharge
+func TestCalculateDynamic_FreqLimit_TopOfBand_PreventsDischarge(t *testing.T) {
+	// At/above freqCapEndHz the limit is 0; house load would normally request discharge.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
-	input.ACFreqP100_5Min = 53.0
-	input.HouseLoad = 1000 // would normally discharge 1000W
+	input.MultiplusACInFrequency = 54.0
+	input.HouseLoad = 1000
 
 	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
 	assert.InDelta(t, 0.0, setpoint, 0.001)
-	assert.Equal(t, prioritySafety, debug.Priority)
-	assert.True(t, debug.Safety)
+	assert.InDelta(t, 0.0, debug.FreqCapW, 0.001)
 }
 
-func TestCalculateDynamic_Safety_GridOffHighPowerwall(t *testing.T) {
+func TestCalculateDynamic_FreqLimit_MidBand_CapsDischarge(t *testing.T) {
+	// 50.75Hz → curve ≈ 1410W; a 3kW demand is cut to it.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
-	input.GridAvailable = false
-	input.PowerwallSOC = 91.0
+	input.MultiplusACInFrequency = 50.75
+	input.HouseLoad = 3000
 
 	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
-	assert.InDelta(t, 0.0, setpoint, 0.001)
-	assert.Equal(t, prioritySafety, debug.Priority)
-	assert.True(t, debug.Safety)
+	want := frequencyCurveW(50.75)
+	assert.InDelta(t, 1410, want, 1)
+	assert.InDelta(t, -want, setpoint, 0.001)
+	assert.InDelta(t, 50.75, debug.GridFreqHz, 0.001)
 }
 
-func TestCalculateDynamic_Safety_HighFreq_AllowsForcedCharge(t *testing.T) {
-	// High freq + over transfer limit: safety blocks discharge but charge intent is preserved.
+func TestCalculateDynamic_FreqLimit_IgnoresPowerwall(t *testing.T) {
+	// Grid-off with a full Powerwall no longer blocks discharge on its own: frequency decides.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.PowerwallSOC = 95.0
+
+	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, -1000.0, setpoint, 0.001)
+	assert.InDelta(t, dynamicMaxDischargeW, debug.FreqCapW, 0.001)
+}
+
+func TestCalculateDynamic_FreqLimit_AllowsForcedCharge(t *testing.T) {
+	// Top of band + over transfer limit: discharge blocked but charge intent is preserved.
 	// Surplus=(2000+3000-1000)=4000 → desired=min(4000,3500)=3500; floor=500 → 3500 wins.
 	// SOC=50% (below charge limit) so the SOC limit doesn't interfere.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
 	input.Battery3SOC = 50
-	input.ACFreqP100_5Min = 53.0
+	input.MultiplusACInFrequency = 54.0
 	input.Solar1Power = 2000
 	input.Inverter1to9Power = 3000
 
 	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
 	assert.InDelta(t, 3500.0, setpoint, 0.001)
-	assert.True(t, debug.Safety)
+	assert.InDelta(t, 0.0, debug.FreqCapW, 0.001)
 }
 
 func TestCalculateDynamic_DefaultSupply_NoGeneration(t *testing.T) {
@@ -450,11 +463,11 @@ func TestCalculateDynamic_CCLOverflow_SwitchesChargeToDischarge(t *testing.T) {
 	assert.InDelta(t, 265.0, debug.CCLOverflowW, 0.001)
 }
 
-func TestCalculateDynamic_CCLOverflow_Safety_NoForcedDischarge(t *testing.T) {
-	// Safety active + CCL overflow: safety (MaxDischarge=0) wins → setpoint=0.
+func TestCalculateDynamic_CCLOverflow_FreqLimit_NoForcedDischarge(t *testing.T) {
+	// Top of the frequency band + CCL overflow: the limit (MaxDischarge=0) wins → setpoint=0.
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
-	input.ACFreqP100_5Min = 53.0
+	input.MultiplusACInFrequency = 54.0
 	input.Solar3BatteryCurrent = 40
 	input.Solar4BatteryCurrent = 40
 	input.Battery3CCL = 80
@@ -1340,4 +1353,64 @@ func TestVoltageCap_RelaxesBelowTransferLimit(t *testing.T) {
 	state := capState(1000)
 	updateVoltageCap(state, 248.6, 1000, powerhouseTransferLimitW-1, 1)
 	assert.InDelta(t, 1000+voltageRelaxRateWps, state.voltageCapW, 0.001)
+}
+
+// --- frequency limit tests ---
+
+func TestFrequencyCurve_Shape(t *testing.T) {
+	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(50.10), 0.001) // normal dither point
+	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(freqCapStartHz), 0.001)
+	assert.InDelta(t, 2308, frequencyCurveW(50.5), 1)
+	assert.InDelta(t, 288, frequencyCurveW(52.0), 1)
+	assert.InDelta(t, 0.0, frequencyCurveW(freqCapEndHz), 0.001)
+	assert.InDelta(t, 0.0, frequencyCurveW(55.0), 0.001)
+	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(0), 0.001) // no reading never binds
+}
+
+func TestFrequencyCap_DropsImmediately_RelaxesAtRate(t *testing.T) {
+	state := &DynamicInverterState{}
+	updateFrequencyCap(state, 50.0, 50.0, 0)
+	assert.InDelta(t, dynamicMaxDischargeW, state.freqCapW, 0.001)
+
+	// Frequency jumps: the limit follows straight down, regardless of dt.
+	c := updateFrequencyCap(state, 51.0, 51.0, 1)
+	assert.InDelta(t, frequencyCurveW(51.0), c.MaxDischarge, 0.001)
+
+	// Frequency recovers: the limit rises only at freqCapRelaxRateWps.
+	low := c.MaxDischarge
+	c = updateFrequencyCap(state, 50.0, 50.0, 2)
+	assert.InDelta(t, low+2*freqCapRelaxRateWps, c.MaxDischarge, 0.001)
+}
+
+func TestFrequencyCap_FreshStateStartsOnCurve(t *testing.T) {
+	state := &DynamicInverterState{}
+	c := updateFrequencyCap(state, 52.0, 52.0, 0)
+	assert.InDelta(t, frequencyCurveW(52.0), c.MaxDischarge, 0.001)
+}
+
+func TestFrequencyCap_RawPastZeroPoint_CutsWithoutSmoothing(t *testing.T) {
+	// Smoothed frequency still near nominal, but one raw reading at/past the zero point
+	// cuts the limit straight to 0, then it relaxes at the normal rate.
+	state := &DynamicInverterState{}
+	updateFrequencyCap(state, 50.0, 50.0, 0)
+
+	c := updateFrequencyCap(state, 50.8, 53.70, 1) // 53.70: first lattice point past 53.5
+	assert.InDelta(t, 0.0, c.MaxDischarge, 0.001)
+
+	c = updateFrequencyCap(state, 50.8, 53.41, 1) // just under: back on the smoothed curve
+	assert.InDelta(t, freqCapRelaxRateWps, c.MaxDischarge, 0.001)
+}
+
+func TestCalculateDynamic_FreqLimit_RawSpikeCutsImmediately(t *testing.T) {
+	// The EMA has settled at 50Hz; a single raw 53.7Hz reading must still stop discharge.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.HouseLoad = 3000
+	calculateDynamicSetpoint(input, state, noVoltLimit)
+
+	input.MultiplusACInFrequency = 53.70
+	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, 0.0, setpoint, 0.001)
+	assert.InDelta(t, 0.0, debug.FreqCapW, 0.001)
+	assert.Less(t, debug.GridFreqHz, freqCapEndHz) // smoothing alone wouldn't have cut
 }

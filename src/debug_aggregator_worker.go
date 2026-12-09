@@ -24,6 +24,9 @@ func formatCombinedDebug(baseline BaselineDebugInfo, dynamic DynamicDebugInfo) s
 		if len(modes) > 0 && modes[0].Watts != 0 {
 			rows = append(rows, [2]string{modes[0].Name, fmt.Sprintf("%.0f", modes[0].Watts)})
 		}
+		if baseline.CapReason != "" {
+			rows = append(rows, [2]string{"Gen Cap", fmt.Sprintf("%.0fW (%s)", baseline.CapW, baseline.CapReason)})
+		}
 		if baseline.Battery2LowVoltage {
 			rows = append(rows, [2]string{"Low Voltage", fmt.Sprintf("%d @ %.2fV", baseline.Battery2VoltageMaxInv, baseline.Battery2VoltageMin)})
 		}
@@ -79,6 +82,12 @@ func formatCombinedDebug(baseline BaselineDebugInfo, dynamic DynamicDebugInfo) s
 			rows = append(rows, [2]string{"Bus V", fmt.Sprintf("%.1fV", dynamic.BusVoltage)})
 		}
 		rows = append(rows, [2]string{"Volt Limit", fmt.Sprintf("%.0fW", dynamic.VoltageCapW)})
+	}
+
+	// Zero frequency is an unset debug struct, not a reading; the curve never binds there.
+	if dynamic.GridFreqHz > 0 && dynamic.FreqCapW < dynamicMaxDischargeW {
+		rows = append(rows, [2]string{"Grid Hz", fmt.Sprintf("%.2fHz", dynamic.GridFreqHz)})
+		rows = append(rows, [2]string{"Freq Limit", fmt.Sprintf("%.0fW", dynamic.FreqCapW)})
 	}
 
 	var sb strings.Builder

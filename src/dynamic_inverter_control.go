@@ -171,9 +171,29 @@ const (
 	// headroom, so the strip uses the least-discharging power over this window.
 	mp2PowerLagWindowSeconds = 15
 
+	// --- frequency discharge limit -------------------------------------------
+	// Off-grid, the Powerwall raises frequency to curtail generation it cannot
+	// absorb. MaxDischarge follows a shifted hyperbola of smoothed grid frequency,
+	// 5kW at freqCapStartHz down to 0 at freqCapEndHz. Steep first so the
+	// Multiplus sheds ahead of AC-coupled PV — its shedding only lets the
+	// DC-coupled Solar 3/4 charge B3 or throttle, never trips anything — then a
+	// shallow tail so output fades rather than toggles. Below freqCapStartHz it
+	// never binds, so the grid's normal band is untouched.
+	freqCapStartHz = 50.25
+	freqCapEndHz   = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
+	// freqCapKneeHz is the hyperbola's k: smaller sheds more early. At 0.25 half
+	// output is gone by ~50.47Hz and ~300W remains at 52Hz.
+	freqCapKneeHz = 0.25
+	// freqEMATau smooths the Multiplus frequency reading. It is quantised to a
+	// ~0.26Hz lattice (cycle-timed: ~9720/n Hz) and dithers between neighbouring
+	// points, so a time-weighted average recovers the frequency between them and
+	// turns ~1kW curve steps into a continuous limit.
+	freqEMATau = 5 * time.Second
+	// freqCapRelaxRateWps is how fast the limit may rise; it falls immediately.
+	freqCapRelaxRateWps = 50.0
+
 	priorityCarCharge = "CarCharge"
 	priorityCharge    = "Charge"
-	prioritySafety    = "Safety"
 )
 
 // DynamicInverterConfig holds configuration for the dynamic (Multiplus) inverter controller.
@@ -196,6 +216,13 @@ type DynamicInverterState struct {
 	// voltageCapAt is when the ceiling last stepped, so the next step can use
 	// the real elapsed time.
 	voltageCapAt time.Time
+
+	freqEMA governor.EMA // smoothed Multiplus AC-in frequency; frequency limit input
+	// freqCapW is the current frequency discharge limit in W. freqCapInit guards
+	// the zero value; freqCapAt times the relax slew like voltageCapAt.
+	freqCapW    float64
+	freqCapInit bool
+	freqCapAt   time.Time
 }
 
 // DynamicDebugInfo contains mode states for the dynamic controller debug output.
@@ -206,7 +233,6 @@ type DynamicDebugInfo struct {
 	Headroom           float64
 	HeadroomActive     bool // true when the transfer-limit headroom is near/binding the setpoint
 	Battery3SOC        float64
-	Safety             bool
 	CarCharging        string  // "" = disabled, "active", or gate reason (e.g. "gated: soc")
 	CCLOverflowW       float64 // watts the CCL-overflow constraint requires as minimum discharge
 	CCLChargeMaxW      float64 // max charge W the CCL headroom allows (dynamicMaxChargeW when unrestricted)
@@ -223,11 +249,13 @@ type DynamicDebugInfo struct {
 	BusVoltage  float64 // V, raw Multiplus AC-in reading (0 = no reading)
 	VoltageCapW float64 // W, current discharge ceiling from the voltage limit
 	CableNetW   float64 // W, measured cable flow feeding the same ceiling as a failsafe
+	GridFreqHz  float64 // Hz, smoothed Multiplus AC-in frequency driving FreqCapW
+	FreqCapW    float64 // W, current discharge limit from the frequency curve
 }
 
 // DynamicModeConstraint encodes a mode's desired setpoint and its allowed range.
 // Negative setpoint = discharge; positive = charge.
-// Constraint-only modes (TransferLimit, Safety, CCLOverflow, SOCChargeLimit) leave Target=0.
+// Constraint-only modes (TransferLimit, FrequencyLimit, CCLOverflow, SOCChargeLimit) leave Target=0.
 // Intent modes (Supply, Charge, CarCharging) set Target to their desired value.
 // Combine with add(); call Setpoint() to resolve.
 //
@@ -409,13 +437,54 @@ func stepVoltageCap(input DynamicInput, state *DynamicInverterState) DynamicMode
 	)
 }
 
-// safetyConstraint returns a range constraint that blocks discharge when active
-// (high AC frequency or grid-off with high Powerwall). Charging remains allowed.
-func safetyConstraint(active bool) DynamicModeConstraint {
-	if active {
-		return DynamicModeConstraint{MaxDischarge: 0, MaxCharge: dynamicMaxChargeW}
+// frequencyCurveW is the discharge limit (W) for a grid frequency: dynamicMaxDischargeW
+// at or below freqCapStartHz, 0 at or above freqCapEndHz, and between them
+//
+//	k/(k+x) − k/(k+X)
+//	─────────────────    x = f − freqCapStartHz, X = freqCapEndHz − freqCapStartHz, k = freqCapKneeHz
+//	   1 − k/(k+X)
+//
+// a hyperbola shifted to reach exactly zero at the end of the band.
+func frequencyCurveW(hz float64) float64 {
+	bandX := freqCapEndHz - freqCapStartHz
+	x := clamp(hz-freqCapStartHz, 0, bandX)
+	k := freqCapKneeHz
+	tail := k / (k + bandX)
+	return dynamicMaxDischargeW * (k/(k+x) - tail) / (1 - tail)
+}
+
+// updateFrequencyCap steps the frequency discharge limit toward the curve at the
+// smoothed frequency: down at once, up at no more than freqCapRelaxRateWps, so a
+// reading dithering across lattice points settles on the lower limit instead of
+// bouncing. A raw reading at or past freqCapEndHz skips the smoothing and cuts to 0:
+// a full Powerwall gives only a short window up there before it drops the whole
+// house. A fresh state starts on the curve. Charging is never limited.
+func updateFrequencyCap(
+	state *DynamicInverterState,
+	smoothedHz float64,
+	rawHz float64,
+	dt float64,
+) DynamicModeConstraint {
+	target := frequencyCurveW(smoothedHz)
+	if rawHz >= freqCapEndHz {
+		target = 0
 	}
-	return DynamicModeConstraint{MaxDischarge: dynamicMaxDischargeW, MaxCharge: dynamicMaxChargeW}
+	if !state.freqCapInit {
+		state.freqCapW = target
+		state.freqCapInit = true
+	}
+	state.freqCapW = min(target, state.freqCapW+freqCapRelaxRateWps*dt)
+	return DynamicModeConstraint{MaxDischarge: state.freqCapW, MaxCharge: dynamicMaxChargeW}
+}
+
+// frequencyCapDt is voltageCapDt for the frequency limit's own step clock.
+func frequencyCapDt(state *DynamicInverterState, now time.Time) float64 {
+	prev := state.freqCapAt
+	state.freqCapAt = now
+	if prev.IsZero() {
+		return 0
+	}
+	return clamp(now.Sub(prev).Seconds(), 0, voltageCapMaxDtSeconds)
 }
 
 // cvlCompensatedVoltage strips the Multiplus's own IR contribution out of the measured terminal
@@ -548,7 +617,7 @@ func b3SOCDischargeLimit(soc float64) DynamicModeConstraint {
 // (~1%/h per 100W) for the balance to oscillate; the Powerwall settles wherever the
 // offset matches its own draw, so cable losses are absorbed without being modelled.
 //   - 100%→95%: negative — back the Multiplus off so the Powerwall drains, keeping room
-//     to absorb generation when the grid drops (grid-off above 90% blocks discharge).
+//     to absorb generation when the grid drops.
 //   - 95%→20%: small positive — cover losses, preferring to drain the big battery.
 //   - 20%→5%: steep — emergency recharge of the Powerwall.
 var pwOffsetCurve = []struct{ SOC, OffsetW float64 }{
@@ -663,9 +732,10 @@ func calculateDynamicSetpoint(
 	busLoad := input.Solar1Power + input.Inverter1to9Power
 	headroom := powerhouseTransferLimitW - busLoad
 
-	// Safety: high frequency or grid-off with high Powerwall → no discharge.
+	// Frequency limit: discharge tapers off as the Powerwall raises frequency.
 	// Charging is still allowed so excess generation is absorbed rather than wasted.
-	isSafety := input.ACFreqP100_5Min > 52.75 || (!input.GridAvailable && input.PowerwallSOC > 90.0)
+	gridFreq := state.freqEMA.Update(input.MultiplusACInFrequency)
+	freq := updateFrequencyCap(state, gridFreq, input.MultiplusACInFrequency, frequencyCapDt(state, time.Now()))
 
 	intent, priority, carStatus := intentConstraint(input, state, busLoad)
 
@@ -679,16 +749,12 @@ func calculateDynamicSetpoint(
 	// Whole-house sell-back cap, independent of the powerhouse cable limit above:
 	// the cable can be well within rating while the site as a whole over-exports.
 	exp := exportLimitConstraint(mp2Settled - input.SitePower)
-	sfty := safetyConstraint(isSafety)
 	cclOF := cclOverflowConstraint(input.Solar3BatteryCurrent, input.Solar4BatteryCurrent, input.Battery3CCL, input.Battery3Voltage)
 	cvlOF := cvlOverflowConstraint(state.cvlVoltageEMA.Value(), input.Battery3CVL, input.Solar34Power)
 	dischargeLimit := b3SOCDischargeLimit(input.Battery3SOC)
-	if isSafety {
-		priority = prioritySafety
-	}
 
 	// Compose: intent (single non-zero Target) → hard range constraints (Target=0).
-	// sfty and tl narrow the allowed range; cclOF/cvlOF enforce a minimum discharge floor;
+	// freq and tl narrow the allowed range; cclOF/cvlOF enforce a minimum discharge floor;
 	// socLimit caps MaxCharge to whatever powerhouse charging B3 needs to reach target by solar
 	// end given the forecast (transfer-limit MinCharge still wins via lo>hi).
 	// phChargeLimit prevents charging from drawing power through the cable from the house side.
@@ -705,7 +771,7 @@ func calculateDynamicSetpoint(
 		MaxDischarge: dynamicMaxDischargeW,
 		MaxCharge:    max(0, input.Solar1Power+input.Inverter1to9Power),
 	}
-	setpoint := intent.add(sfty).add(tl).add(exp).add(volt).add(cclOF).add(cvlOF).add(socLimit).add(dischargeLimit).add(phChargeLimit).Setpoint()
+	setpoint := intent.add(freq).add(tl).add(exp).add(volt).add(cclOF).add(cvlOF).add(socLimit).add(dischargeLimit).add(phChargeLimit).Setpoint()
 
 	// Surface a constraint in the debug output only when the setpoint is within
 	// constraintProximity of its limit — i.e. it is binding or close to binding. Constraints
@@ -757,7 +823,6 @@ func calculateDynamicSetpoint(
 		Headroom:        headroom,
 		HeadroomActive:  headroomActive,
 		Battery3SOC:     input.Battery3SOC,
-		Safety:          isSafety,
 		CarCharging:     carStatus,
 		CCLOverflowW:    cclOverflowW,
 		CCLChargeMaxW:   cclChargeMaxW,
@@ -769,6 +834,8 @@ func calculateDynamicSetpoint(
 		BusVoltage:      input.MultiplusACInVoltage,
 		VoltageCapW:     volt.MaxDischarge,
 		CableNetW:       input.PowerhouseNetPower,
+		GridFreqHz:      gridFreq,
+		FreqCapW:        freq.MaxDischarge,
 		// Projected EOD energy if only battery-side solar charges B3 (no powerhouse charging):
 		// current stored energy + forecast solar, in kWh.
 		B3ExpectedFinalKwh: (input.Battery3SOC/100*input.Battery3CapacityWh + input.SolarMultiplier*input.ForecastRemainingWh) / 1000,
@@ -790,6 +857,7 @@ func dynamicInverterControl(
 		houseLoadMax:        governor.NewRollingMinMaxSeconds(60),
 		houseSideGeneration: governor.NewRollingMinMaxSeconds(60),
 		cvlVoltageEMA:       governor.NewEMA(cvlVoltageEMATau),
+		freqEMA:             governor.NewEMA(freqEMATau),
 		mp2PowerMax:         governor.NewRollingMinMaxSeconds(mp2PowerLagWindowSeconds),
 	}
 

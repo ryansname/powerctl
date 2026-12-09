@@ -16,10 +16,14 @@ const (
 	// drives the voltage discharge limit: it updates every ~2s, against ~60s for
 	// the Shelly inverter sensors, and that latency is what sets how fast the
 	// limit is allowed to move (see voltageShedRateWps).
-	TopicMultiplusACInVoltage  = "powerhouse_3/N/vebus/276/Ac/ActiveIn/L1/V"
-	TopicMultiplusDCCurrent    = "powerhouse_3/N/vebus/276/Dc/0/Current"
-	TopicCerboBatterySOC       = "powerhouse_3/N/system/0/Dc/Battery/Soc"
-	TopicInverter10SetpointCmd = "powerctl/number/powerhouse_inverter_10_ac_setpoint/set"
+	TopicMultiplusACInVoltage = "powerhouse_3/N/vebus/276/Ac/ActiveIn/L1/V"
+	// TopicMultiplusACInFrequency is grid frequency as the Multiplus measures it:
+	// sub-second updates at 0.1Hz resolution, the most responsive frequency
+	// reading on site.
+	TopicMultiplusACInFrequency = "powerhouse_3/N/vebus/276/Ac/ActiveIn/L1/F"
+	TopicMultiplusDCCurrent     = "powerhouse_3/N/vebus/276/Dc/0/Current"
+	TopicCerboBatterySOC        = "powerhouse_3/N/system/0/Dc/Battery/Soc"
+	TopicInverter10SetpointCmd  = "powerctl/number/powerhouse_inverter_10_ac_setpoint/set"
 
 	TopicSolarcharger278MppMode = "powerhouse_3/N/solarcharger/278/MppOperationMode"
 	TopicSolarcharger279MppMode = "powerhouse_3/N/solarcharger/279/MppOperationMode"
@@ -52,6 +56,7 @@ func cerboKeepaliveWorker(ctx context.Context, sender *MQTTSender) {
 		// silently freezes on a stale reading — the keepalive list is the only
 		// thing keeping these paths alive.
 		"N/vebus/276/Ac/ActiveIn/L1/V",
+		"N/vebus/276/Ac/ActiveIn/L1/F",
 		"N/vebus/276/Dc/0/Current",
 		"N/vebus/276/Hub4/DoNotFeedInOvervoltage",
 	})

@@ -50,6 +50,7 @@ func announceDiscovery(s *MQTTSender, batteries []BatteryConfig) {
 	))
 	logErr("inverter 10 AC power entity", s.CreateMultiplusACPowerEntity())
 	logErr("inverter 10 AC in voltage entity", s.CreateMultiplusACInVoltageEntity())
+	logErr("inverter 10 AC in frequency entity", s.CreateMultiplusACInFrequencyEntity())
 	logErr("inverter 10 DC current entity", s.CreateMultiplusDCCurrentEntity())
 	logErr("inverter 10 no overvoltage feed-in entity", s.CreateMultiplusNoOvervoltageFeedInEntity())
 	logErr("Solar 3 MPPT mode entity", s.CreateSolarMpptModeEntity("Solar 3", TopicSolarcharger279MppMode))

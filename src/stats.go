@@ -30,12 +30,13 @@ const (
 
 const (
 	topicHouseLoadPower2 = "homeassistant/sensor/home_sweet_home_load_power_2/state"
-	// topicACFrequency drives the >52.75Hz curtailment safety check in both
-	// controllers. Read off the gateway's `load` meter, which follows the backup
-	// bus and so measures what the house sees whether or not the grid is up.
-	// Previously came from a lounge air conditioner.
-	topicACFrequency   = "homeassistant/sensor/home_sweet_home_load_frequency/state"
-	topicSolar2ACPower = "homeassistant/sensor/primo_5_0_ac_power/state"
+	// topicMultiplusACInFrequency is the Multiplus's own AC-in frequency reading and
+	// the site's only frequency input. It publishes on change, so it reacts in about
+	// a second; the Powerwall's load frequency is polled every 10s and the lounge AC
+	// (Zigbee) every 2-20s. Coarse (~0.26Hz steps), which thresholds don't mind.
+	// Drives the dynamic frequency limit and the baseline high-frequency checks.
+	topicMultiplusACInFrequency = "homeassistant/sensor/powerhouse_inverter_10_ac_in_frequency/state"
+	topicSolar2ACPower          = "homeassistant/sensor/primo_5_0_ac_power/state"
 	// topicSitePower is whole-house flow at the grid meter: +ve importing, -ve
 	// exporting. Feeds the dynamic controller's export limit.
 	topicSitePower = "homeassistant/sensor/home_sweet_home_site_power/state"
@@ -80,8 +81,8 @@ var requiredPercentiles = map[string][]PercentileSpec{
 	// Battery available energy - used by powerExcessCalculator for P50._5
 	TopicBattery2Energy: {{50, 5 * time.Minute}},
 
-	// AC frequency - used by baseline/dynamic controllers for high frequency protection (P100._5)
-	topicACFrequency: {{100, 5 * time.Minute}},
+	// Multiplus AC-in frequency - baseline high-frequency checks (P100._5)
+	topicMultiplusACInFrequency: {{100, 5 * time.Minute}},
 
 	// Tank ADC voltages - quartiles feed tank_levels_worker's 5-minute Tukey trimean
 	TopicHeaderTankADC:  {{25, 5 * time.Minute}, {50, 5 * time.Minute}, {75, 5 * time.Minute}},

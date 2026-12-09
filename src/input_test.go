@@ -2,7 +2,6 @@ package main
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -28,7 +27,6 @@ const (
 )
 
 func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
-	freqTopic := "freq"
 	config := BaselineInputConfig{
 		Battery2SOCTopic:         testTopicB2SOC,
 		Battery2ChargeStateTopic: testTopicB2Charge,
@@ -38,7 +36,7 @@ func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
 		Solar1PowerTopic:         testTopicSolar1,
 		Solar2PowerTopic:         testTopicSolar2,
 		GridStatusTopic:          testTopicGrid,
-		ACFrequencyTopic:         freqTopic,
+		MultiplusACInFreqTopic:   "mpfreq",
 		ForecastRemainingTopic:   "forecastwh",
 		DetailedForecastTopic:    "forecast",
 		InverterStateTopics:      []string{"inv1", "inv2", "inv3"},
@@ -47,7 +45,7 @@ func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
 		ExpectingPowerCutsTopic:  "powercuts",
 	}
 
-	freqKey := PercentileKey{Topic: freqTopic, Percentile: P100, Window: Window5Min}
+	mpFreqKey := PercentileKey{Topic: "mpfreq", Percentile: P100, Window: Window5Min}
 	solar1P90Key := PercentileKey{Topic: config.Solar1PowerTopic, Percentile: P90, Window: Window15Min}
 	data := DisplayData{
 		TopicData: map[string]any{
@@ -60,7 +58,6 @@ func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
 			testTopicSolar2:   makeFloatTopic(800),
 			testTopicLoad:     makeFloatTopic(1500),
 			testTopicGrid:     makeBoolTopic(true, "on"),
-			freqTopic:         makeFloatTopic(50.02),
 			"forecastwh":      makeFloatTopic(12000), // already Wh (statsWorker converts upstream)
 			"forecast":        makeStringTopic("[]"),
 			"inv1":            makeBoolTopic(true, "on"),
@@ -71,7 +68,7 @@ func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
 			"powercuts":       makeBoolTopic(false, "off"),
 		},
 		Percentiles: map[PercentileKey]float64{
-			freqKey:      50.15,
+			mpFreqKey:    50.36,
 			solar1P90Key: 900.0,
 		},
 	}
@@ -91,8 +88,7 @@ func TestExtractBaselineInput(t *testing.T) {
 	assert.InDelta(t, 900.0, input.Solar1P90_15Min, 0.001)
 	assert.InDelta(t, 800.0, input.Solar2Power, 0.001)
 	assert.True(t, input.GridAvailable)
-	assert.InDelta(t, 50.02, input.ACFrequency, 0.001)
-	assert.InDelta(t, 50.15, input.ACFreqP100_5Min, 0.001)
+	assert.InDelta(t, 50.36, input.MultiplusFreqP100_5Min, 0.001)
 	assert.InDelta(t, 12000.0, input.ForecastRemainingWh, 0.001)
 	assert.Empty(t, input.DetailedForecast)
 	assert.Equal(t, []bool{true, false, true}, input.InverterStates)
@@ -109,7 +105,6 @@ func TestExtractBaselineInput_ExpectingPowerCuts(t *testing.T) {
 }
 
 func makeDynamicDisplayData() (DisplayData, DynamicInputConfig) {
-	freqTopic := "freq"
 	config := DynamicInputConfig{
 		HouseLoadTopic:          testTopicLoad,
 		Solar1PowerTopic:        testTopicSolar1,
@@ -117,8 +112,7 @@ func makeDynamicDisplayData() (DisplayData, DynamicInputConfig) {
 		Inverter1to9PowerTopics: []string{"inv1p", "inv2p", "inv3p"},
 		MultiplusACPowerTopic:   "multiplusac",
 		Battery3SOCTopic:        testTopicB3SOC,
-		GridStatusTopic:         testTopicGrid,
-		ACFrequencyTopic:        freqTopic,
+		MultiplusACInFreqTopic:  "multiplusfreq",
 		PowerwallSOCTopic:       testTopicPWSOC,
 		PowerwallSOCAvailTopic:  "pwsocavail",
 		ForecastRemainingTopic:  "forecastremaining",
@@ -127,7 +121,6 @@ func makeDynamicDisplayData() (DisplayData, DynamicInputConfig) {
 		SolarMultiplier:         3.9,
 	}
 
-	freqKey := PercentileKey{Topic: freqTopic, Percentile: P100, Window: 5 * time.Minute}
 	data := DisplayData{
 		TopicData: map[string]any{
 			testTopicLoad:       makeFloatTopic(2000),
@@ -138,15 +131,11 @@ func makeDynamicDisplayData() (DisplayData, DynamicInputConfig) {
 			"inv3p":             makeFloatTopic(-510),
 			"multiplusac":       makeFloatTopic(-800),
 			testTopicB3SOC:      makeFloatTopic(65.0),
-			testTopicGrid:       makeBoolTopic(true, "on"),
-			freqTopic:           makeFloatTopic(50.0),
+			"multiplusfreq":     makeFloatTopic(50.1),
 			testTopicPWSOC:      makeFloatTopic(88.0),
 			"pwsocavail":        makeBoolTopic(true, "on"),
 			"forecastremaining": makeFloatTopic(2500), // already Wh (statsWorker converts upstream)
 			"detailedforecast":  makeStringTopic("[]"),
-		},
-		Percentiles: map[PercentileKey]float64{
-			freqKey: 50.1,
 		},
 	}
 	return data, config
@@ -162,18 +151,10 @@ func TestExtractDynamicInput(t *testing.T) {
 	assert.InDelta(t, 1020.0, input.Inverter1to9Power, 0.001) // 255+255+510
 	assert.InDelta(t, -800.0, input.MultiplusACPower, 0.001)
 	assert.InDelta(t, 65.0, input.Battery3SOC, 0.001)
-	assert.True(t, input.GridAvailable)
-	assert.InDelta(t, 50.1, input.ACFreqP100_5Min, 0.001)
+	assert.InDelta(t, 50.1, input.MultiplusACInFrequency, 0.001)
 	assert.InDelta(t, 88.0, input.PowerwallSOC, 0.001)
 	assert.True(t, input.PowerwallSOCAvailable)
 	assert.InDelta(t, 2500.0, input.ForecastRemainingWh, 0.001) // Wh, passed through
 	assert.InDelta(t, 43500.0, input.Battery3CapacityWh, 0.001)
 	assert.InDelta(t, 3.9, input.SolarMultiplier, 0.001)
-}
-
-func TestExtractDynamicInput_GridOff(t *testing.T) {
-	data, config := makeDynamicDisplayData()
-	data.TopicData[testTopicGrid] = makeBoolTopic(false, "off")
-	input := ExtractDynamicInput(data, config)
-	assert.False(t, input.GridAvailable)
 }

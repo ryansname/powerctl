@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"math"
 
 	"github.com/ryansname/powerctl/src/governor"
 )
@@ -23,6 +25,21 @@ const (
 	baselineReleaseHour   = 5  // release window 05:00-17:00
 	baselineReleaseSolarW = 500.0
 	baselineInverterPair  = 2
+)
+
+// Overflow and forecast excess are capped by a limit that slides from every inverter
+// down to the baseline pair as frequency or (grid off) Powerwall SOC rises. A Battery 2
+// inverter fires relays and takes over a minute to start, so the cap ratchets: while
+// the grid is off it only ever goes down, and nothing restarts until the grid returns,
+// when it lets go and both modes are back to their own values. The pair keeps
+// running; the dynamic controller's frequency limit does the fine shedding.
+// Grid-on, a full Powerwall is normal and the grid takes the export, so SOC doesn't cap.
+// Frequency is the Multiplus's 5-minute max of raw readings, so a spike lands at once.
+const (
+	baselineCapPWSOCStart = 90.0 // all inverters
+	baselineCapPWSOCEnd   = 95.0 // down to the pair
+	baselineCapFreqStart  = 50.5 // Hz, all inverters
+	baselineCapFreqEnd    = 52.0 // Hz, down to the pair
 )
 
 // BaselineInverterConfig holds configuration for the baseline inverter controller.
@@ -52,6 +69,11 @@ type BaselineInverterState struct {
 	battery2VoltageMin governor.RollingMinMax
 	baselineEngaged    bool // overnight latch; starts released, so a restart follows the same rules
 
+	// genCapW ratchets the overflow/forecast cap down while the grid is off; it
+	// tracks the live cap while the grid is up. genCapReason is what last set it.
+	genCapW      float64
+	genCapReason string
+
 	socLimit2      *governor.SteppedHysteresis
 	powerCutAllow2 *governor.SteppedHysteresis
 	lowVoltage2    *governor.SteppedHysteresis
@@ -59,11 +81,12 @@ type BaselineInverterState struct {
 
 // BaselineDebugInfo contains mode states for the baseline controller debug output.
 type BaselineDebugInfo struct {
-	Modes         []ModeState
-	SafetyReason  string
-	ACFreqCurrent float64
-	ACFreqP100    float64
-	PowerwallSOC  float64
+	Modes        []ModeState
+	SafetyReason string
+	CapW         float64 // overflow/forecast cap, reported only while it holds one of them back
+	CapReason    string
+	ACFreqP100   float64
+	PowerwallSOC float64
 
 	Battery2LowVoltage    bool
 	Battery2VoltageMin    float64
@@ -89,27 +112,42 @@ func calculateBaseline(input BaselineInput, wattsPerInverter float64, state *Bas
 	return PowerRequest{Name: modeBaseline, Watts: watts}
 }
 
+// slideCapW interpolates linearly from fullW at start down to floorW at end.
+func slideCapW(value, start, end, fullW, floorW float64) float64 {
+	return fullW - clamp((value-start)/(end-start), 0, 1)*(fullW-floorW)
+}
+
+// updateGenerationCap advances the overflow/forecast cap and returns it in whole
+// inverters, never below the pair. While the grid is off a lower value sticks; while
+// it is up the cap follows the live value (frequency only), so recovery lets go.
+func updateGenerationCap(input BaselineInput, fullW, pairW float64, state *BaselineInverterState) float64 {
+	capW := slideCapW(input.MultiplusFreqP100_5Min, baselineCapFreqStart, baselineCapFreqEnd, fullW, pairW)
+	reason := fmt.Sprintf("%.2fHz", input.MultiplusFreqP100_5Min)
+	if !input.GridAvailable {
+		socCapW := slideCapW(input.PowerwallSOC, baselineCapPWSOCStart, baselineCapPWSOCEnd, fullW, pairW)
+		if socCapW < capW {
+			capW, reason = socCapW, fmt.Sprintf("PW %.0f%%", input.PowerwallSOC)
+		}
+	}
+
+	// Zero is a fresh state: the cap never goes below the pair.
+	if input.GridAvailable || state.genCapW == 0 || capW < state.genCapW {
+		state.genCapW, state.genCapReason = capW, reason
+	}
+	return state.genCapW
+}
+
 // selectBaselineMode computes the desired inverter count and debug info from a BaselineInput.
 func selectBaselineMode(
 	input BaselineInput,
 	config BaselineInverterConfig,
 	state *BaselineInverterState,
 ) (int, BaselineDebugInfo) {
-	if input.ACFreqP100_5Min > 52.75 {
+	if input.MultiplusFreqP100_5Min > 52.75 {
 		return 0, BaselineDebugInfo{
-			SafetyReason:  "High frequency",
-			ACFreqCurrent: input.ACFrequency,
-			ACFreqP100:    input.ACFreqP100_5Min,
-			PowerwallSOC:  input.PowerwallSOC,
-		}
-	}
-
-	if !input.GridAvailable && input.PowerwallSOC > 90.0 {
-		return 0, BaselineDebugInfo{
-			SafetyReason:  "Grid off + high Powerwall",
-			ACFreqCurrent: input.ACFrequency,
-			ACFreqP100:    input.ACFreqP100_5Min,
-			PowerwallSOC:  input.PowerwallSOC,
+			SafetyReason: "High frequency",
+			ACFreqP100:   input.MultiplusFreqP100_5Min,
+			PowerwallSOC: input.PowerwallSOC,
 		}
 	}
 
@@ -135,6 +173,19 @@ func selectBaselineMode(
 			overflow2.Watts = 0
 			forecastExcess2.Watts = 0
 		}
+	}
+
+	// Whole inverters only: calculateInverterCount rounds up, which would overshoot.
+	w := config.WattsPerInverter
+	pairW := baselineInverterPair * w
+	genCapW := updateGenerationCap(input, float64(len(config.Battery2.Inverters))*w, pairW, state)
+	genCapW = max(pairW, math.Floor(genCapW/w)*w)
+	var capW float64
+	var capReason string
+	if max(overflow2.Watts, forecastExcess2.Watts) > genCapW {
+		capW, capReason = genCapW, state.genCapReason
+		overflow2.Watts = min(overflow2.Watts, genCapW)
+		forecastExcess2.Watts = min(forecastExcess2.Watts, genCapW)
 	}
 
 	perBattery := maxPowerRequest(overflow2, forecastExcess2)
@@ -167,9 +218,10 @@ func selectBaselineMode(
 	baselineContrib := selectedCount > 0 && selected.Name == baseline.Name
 
 	debug := BaselineDebugInfo{
-		PowerwallSOC:  input.PowerwallSOC,
-		ACFreqCurrent: input.ACFrequency,
-		ACFreqP100:    input.ACFreqP100_5Min,
+		CapW:         capW,
+		CapReason:    capReason,
+		PowerwallSOC: input.PowerwallSOC,
+		ACFreqP100:   input.MultiplusFreqP100_5Min,
 		Modes: []ModeState{
 			{Name: overflow2.Name, Watts: overflow2.Watts, Contributing: overflowContrib},
 			{Name: forecastExcess2.Name, Watts: forecastExcess2.Watts, Contributing: forecastContrib},

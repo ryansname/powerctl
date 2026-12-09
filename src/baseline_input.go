@@ -16,7 +16,7 @@ type BaselineInputConfig struct {
 	Solar1PowerTopic         string
 	Solar2PowerTopic         string
 	GridStatusTopic          string
-	ACFrequencyTopic         string
+	MultiplusACInFreqTopic   string
 	ForecastRemainingTopic   string
 	DetailedForecastTopic    string
 	InverterStateTopics      []string
@@ -36,15 +36,16 @@ type BaselineInput struct {
 	Solar1P90_15Min     float64
 	Solar2Power         float64
 	GridAvailable       bool
-	ACFrequency         float64
-	ACFreqP100_5Min     float64
-	ForecastRemainingWh float64
-	DetailedForecast    governor.ForecastPeriods
-	InverterStates      []bool
-	Battery3CCL         float64 // A, BMS charge current limit for Battery 3
-	PowerwallSOC        float64
-	ExpectingPowerCuts  bool
-	Now                 time.Time
+	// MultiplusFreqP100_5Min is the highest Multiplus AC-in frequency over 5 minutes:
+	// one high reading holds overflow/forecast for that long.
+	MultiplusFreqP100_5Min float64
+	ForecastRemainingWh    float64
+	DetailedForecast       governor.ForecastPeriods
+	InverterStates         []bool
+	Battery3CCL            float64 // A, BMS charge current limit for Battery 3
+	PowerwallSOC           float64
+	ExpectingPowerCuts     bool
+	Now                    time.Time
 }
 
 // Topics returns all MQTT topics needed by the baseline controller.
@@ -57,7 +58,7 @@ func (c BaselineInputConfig) Topics() []string {
 		c.Solar1PowerTopic,
 		c.Solar2PowerTopic,
 		c.GridStatusTopic,
-		c.ACFrequencyTopic,
+		c.MultiplusACInFreqTopic,
 		c.ForecastRemainingTopic,
 		c.DetailedForecastTopic,
 		c.Battery3CCLTopic,
@@ -83,23 +84,22 @@ func ExtractBaselineInput(data DisplayData, config BaselineInputConfig) Baseline
 	expectingPowerCuts := data.GetBoolean(config.ExpectingPowerCutsTopic)
 
 	return BaselineInput{
-		Battery2SOC:         data.GetFloat(config.Battery2SOCTopic).Current,
-		Battery2ChargeState: data.GetString(config.Battery2ChargeStateTopic),
-		Battery2Voltage:     data.GetFloat(config.Battery2VoltageTopic).Current,
-		Battery2EnergyWh:    data.GetFloat(config.Battery2EnergyTopic).Current,
-		Battery2SolarPower:  data.SumTopics(config.Battery2SolarPowerTopics),
-		Solar1Power:         data.GetFloat(config.Solar1PowerTopic).Current,
-		Solar1P90_15Min:     data.GetPercentile(config.Solar1PowerTopic, P90, Window15Min),
-		Solar2Power:         data.GetFloat(config.Solar2PowerTopic).Current,
-		GridAvailable:       gridAvailable,
-		ACFrequency:         data.GetFloat(config.ACFrequencyTopic).Current,
-		ACFreqP100_5Min:     data.GetPercentile(config.ACFrequencyTopic, P100, Window5Min),
-		ForecastRemainingWh: data.GetFloat(config.ForecastRemainingTopic).Current,
-		DetailedForecast:    forecast,
-		InverterStates:      states,
-		Battery3CCL:         data.GetFloat(config.Battery3CCLTopic).Current,
-		PowerwallSOC:        data.GetFloat(config.PowerwallSOCTopic).Current,
-		ExpectingPowerCuts:  expectingPowerCuts,
-		Now:                 time.Now(),
+		Battery2SOC:            data.GetFloat(config.Battery2SOCTopic).Current,
+		Battery2ChargeState:    data.GetString(config.Battery2ChargeStateTopic),
+		Battery2Voltage:        data.GetFloat(config.Battery2VoltageTopic).Current,
+		Battery2EnergyWh:       data.GetFloat(config.Battery2EnergyTopic).Current,
+		Battery2SolarPower:     data.SumTopics(config.Battery2SolarPowerTopics),
+		Solar1Power:            data.GetFloat(config.Solar1PowerTopic).Current,
+		Solar1P90_15Min:        data.GetPercentile(config.Solar1PowerTopic, P90, Window15Min),
+		Solar2Power:            data.GetFloat(config.Solar2PowerTopic).Current,
+		GridAvailable:          gridAvailable,
+		MultiplusFreqP100_5Min: data.GetPercentile(config.MultiplusACInFreqTopic, P100, Window5Min),
+		ForecastRemainingWh:    data.GetFloat(config.ForecastRemainingTopic).Current,
+		DetailedForecast:       forecast,
+		InverterStates:         states,
+		Battery3CCL:            data.GetFloat(config.Battery3CCLTopic).Current,
+		PowerwallSOC:           data.GetFloat(config.PowerwallSOCTopic).Current,
+		ExpectingPowerCuts:     expectingPowerCuts,
+		Now:                    time.Now(),
 	}
 }

@@ -744,6 +744,56 @@ func (s *MQTTSender) CreateMultiplusACInVoltageEntity() error {
 	return nil
 }
 
+// CreateMultiplusACInFrequencyEntity creates the Multiplus II AC input (grid) frequency
+// sensor entity via MQTT discovery, consumed back off HA's statestream like AC In Voltage.
+func (s *MQTTSender) CreateMultiplusACInFrequencyEntity() error {
+	type haDeviceConfig struct {
+		Identifiers []string `json:"identifiers"`
+		Name        string   `json:"name"`
+		Model       string   `json:"model,omitempty"`
+	}
+
+	type haSensorConfig struct {
+		Name          string         `json:"name"`
+		UniqueId      string         `json:"unique_id"`
+		StateTopic    string         `json:"state_topic"`
+		ValueTemplate string         `json:"value_template"`
+		UnitOfMeasure string         `json:"unit_of_measurement"`
+		DeviceClass   string         `json:"device_class"`
+		StateClass    string         `json:"state_class"`
+		Device        haDeviceConfig `json:"device"`
+	}
+
+	config := haSensorConfig{
+		Name:          "AC In Frequency",
+		UniqueId:      "powerhouse_inverter_10_ac_in_frequency",
+		StateTopic:    TopicMultiplusACInFrequency,
+		ValueTemplate: valueTemplateJSONValue,
+		UnitOfMeasure: "Hz",
+		DeviceClass:   "frequency",
+		StateClass:    stateClassMeasurement,
+		Device: haDeviceConfig{
+			Identifiers: []string{deviceIDInverter10},
+			Name:        deviceNameInverter10,
+			Model:       deviceModelMultiplus2,
+		},
+	}
+
+	payload, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+
+	s.Send(MQTTMessage{
+		Topic:   "homeassistant/sensor/powerhouse_inverter_10_ac_in_frequency/config",
+		Payload: payload,
+		QoS:     2,
+		Retain:  true,
+	})
+
+	return nil
+}
+
 // CreateMultiplusDCCurrentEntity creates the Multiplus II DC current sensor entity via MQTT discovery.
 // Reads the inverter's own DC (battery-side) current from the Cerbo vebus topic — the Multiplus's
 // contribution to battery current, distinct from battery_3_dc_current (system total).

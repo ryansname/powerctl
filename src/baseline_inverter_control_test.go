@@ -68,23 +68,22 @@ func makeBlankBaselineState(config BaselineInverterConfig) *BaselineInverterStat
 // Individual fields can be overridden per-test.
 func makeBaselineInput() BaselineInput {
 	return BaselineInput{
-		Battery2SOC:         80.0,
-		Battery2ChargeState: "Bulk Charging",
-		Battery2Voltage:     51.5,
-		Battery2EnergyWh:    8000,
-		Solar1Power:         0,
-		Solar1P90_15Min:     0,
-		Solar2Power:         0,
-		GridAvailable:       true,
-		ACFrequency:         50.0,
-		ACFreqP100_5Min:     50.0,
-		ForecastRemainingWh: 0,
-		DetailedForecast:    governor.ForecastPeriods{},
-		InverterStates:      []bool{false, false, false},
-		Battery3CCL:         150.0,
-		PowerwallSOC:        50.0,
-		ExpectingPowerCuts:  false,
-		Now:                 atLocal(12, 0), // day window: baseline latch stays released
+		Battery2SOC:            80.0,
+		Battery2ChargeState:    "Bulk Charging",
+		Battery2Voltage:        51.5,
+		Battery2EnergyWh:       8000,
+		Solar1Power:            0,
+		Solar1P90_15Min:        0,
+		Solar2Power:            0,
+		GridAvailable:          true,
+		MultiplusFreqP100_5Min: 50.1,
+		ForecastRemainingWh:    0,
+		DetailedForecast:       governor.ForecastPeriods{},
+		InverterStates:         []bool{false, false, false},
+		Battery3CCL:            150.0,
+		PowerwallSOC:           50.0,
+		ExpectingPowerCuts:     false,
+		Now:                    atLocal(12, 0), // day window: baseline latch stays released
 	}
 }
 
@@ -189,23 +188,102 @@ func TestSelectBaselineMode_HighFrequencySafety(t *testing.T) {
 	config := makeTestBaselineConfig()
 	state := makeBlankBaselineState(config)
 	input := makeBaselineInput()
-	input.ACFreqP100_5Min = 53.0
+	input.MultiplusFreqP100_5Min = 53.0
 
 	count, debug := selectBaselineMode(input, config, state)
 	assert.Equal(t, 0, count)
 	assert.Equal(t, "High frequency", debug.SafetyReason)
 }
 
-func TestSelectBaselineMode_GridOffHighPowerwall(t *testing.T) {
+// overflowInput is Battery 2 at 100% in Float: overflow wants every inverter.
+func overflowInput() BaselineInput {
+	input := makeBaselineInput()
+	input.Battery2ChargeState = floatChargingState
+	input.Battery2SOC = 100.0
+	return input
+}
+
+// The test config has 3 inverters (765W), so the cap can only sit at 3 or the pair (2).
+
+func TestSelectBaselineMode_GridOffHighPowerwall_CapsOverflow(t *testing.T) {
+	config := makeTestBaselineConfig()
+	state := makeBlankBaselineState(config)
+	input := overflowInput()
+	input.GridAvailable = false
+	input.PowerwallSOC = 93.0 // 765 - 0.6*255 = 612W → floored to the pair
+
+	count, debug := selectBaselineMode(input, config, state)
+	assert.Equal(t, 2, count)
+	assert.Empty(t, debug.SafetyReason)
+	assert.Equal(t, "PW 93%", debug.CapReason)
+	assert.InDelta(t, 510.0, debug.CapW, 0.001)
+	assert.InDelta(t, 510.0, findMode(debug.Modes, "Overflow").Watts, 0.001)
+}
+
+func TestSelectBaselineMode_GridOffCapRatchets_ReleasesOnGridReturn(t *testing.T) {
+	config := makeTestBaselineConfig()
+	state := makeBlankBaselineState(config)
+	input := overflowInput()
+	input.GridAvailable = false
+
+	for _, tc := range []struct {
+		grid bool
+		soc  float64
+		want int
+	}{
+		{false, 89, 3}, // below the slide: all inverters
+		{false, 94, 2}, // capped
+		{false, 80, 2}, // SOC falls: stays down while the grid is off
+		{true, 80, 3},  // grid back: lets go
+		{true, 100, 3}, // grid-on: SOC doesn't cap
+	} {
+		input.GridAvailable = tc.grid
+		input.PowerwallSOC = tc.soc
+		count, _ := selectBaselineMode(input, config, state)
+		assert.Equal(t, tc.want, count, "grid=%v soc=%.0f", tc.grid, tc.soc)
+	}
+}
+
+func TestSelectBaselineMode_HighFrequency_CapsOverflow(t *testing.T) {
+	config := makeTestBaselineConfig()
+	state := makeBlankBaselineState(config)
+	input := overflowInput()
+	input.MultiplusFreqP100_5Min = 51.16 // raw lattice point; no smoothing in the way
+
+	count, debug := selectBaselineMode(input, config, state)
+	assert.Equal(t, 2, count)
+	assert.Equal(t, "51.16Hz", debug.CapReason)
+}
+
+func TestSelectBaselineMode_FrequencyBelowSlide_NoCap(t *testing.T) {
+	config := makeTestBaselineConfig()
+	state := makeBlankBaselineState(config)
+	input := overflowInput()
+	input.MultiplusFreqP100_5Min = 50.36
+
+	count, debug := selectBaselineMode(input, config, state)
+	assert.Equal(t, 3, count)
+	assert.Empty(t, debug.CapReason)
+}
+
+func TestSlideCapW(t *testing.T) {
+	assert.InDelta(t, 2295.0, slideCapW(90, 90, 95, 2295, 510), 0.001)
+	assert.InDelta(t, 1402.5, slideCapW(92.5, 90, 95, 2295, 510), 0.001)
+	assert.InDelta(t, 510.0, slideCapW(99, 90, 95, 2295, 510), 0.001)
+	assert.InDelta(t, 2295.0, slideCapW(50.1, 50.5, 52, 2295, 510), 0.001)
+}
+
+func TestSelectBaselineMode_CapDoesNotRaiseBelowPair(t *testing.T) {
+	// Nothing above the pair to cap: count unchanged and no cap reported.
 	config := makeTestBaselineConfig()
 	state := makeBlankBaselineState(config)
 	input := makeBaselineInput()
 	input.GridAvailable = false
-	input.PowerwallSOC = 91.0
+	input.PowerwallSOC = 95.0
 
 	count, debug := selectBaselineMode(input, config, state)
 	assert.Equal(t, 0, count)
-	assert.Equal(t, "Grid off + high Powerwall", debug.SafetyReason)
+	assert.Empty(t, debug.CapReason)
 }
 
 func TestSelectBaselineMode_BaselineContributes(t *testing.T) {

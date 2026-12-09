@@ -14,10 +14,9 @@ type DynamicInputConfig struct {
 	Inverter1to9PowerTopics   []string
 	MultiplusACPowerTopic     string
 	MultiplusACInVoltageTopic string
+	MultiplusACInFreqTopic    string
 	SitePowerTopic            string
 	Battery3SOCTopic          string
-	GridStatusTopic           string
-	ACFrequencyTopic          string
 	PowerwallSOCTopic         string
 	PowerwallSOCAvailTopic    string // internal flag, not subscribed (see availabilityFlagTopics)
 	DynamicAutoTopic          string
@@ -48,8 +47,6 @@ type DynamicInput struct {
 	Inverter1to9Power     float64
 	MultiplusACPower      float64
 	Battery3SOC           float64
-	GridAvailable         bool
-	ACFreqP100_5Min       float64
 	PowerwallSOC          float64
 	PowerwallSOCAvailable bool // false while the bridge reports the SOC unavailable
 	DynamicAutoEnabled    bool
@@ -72,6 +69,9 @@ type DynamicInput struct {
 	// (~2s) but quantised to a ~1V lattice. Used raw — the voltage limit only
 	// needs to know whether to throttle, and latency matters more than precision.
 	MultiplusACInVoltage float64 // V
+	// MultiplusACInFrequency is grid frequency as the Multiplus measures it:
+	// sub-second, 0.1Hz resolution.
+	MultiplusACInFrequency float64 // Hz
 	// SitePower is whole-house flow at the grid meter: POSITIVE = importing,
 	// NEGATIVE = exporting (the convention sankey/config.go already encodes, where
 	// "Selling Back" is this sensor multiplied by -1). Includes the Multiplus's own
@@ -146,10 +146,9 @@ func (c DynamicInputConfig) Topics() []string {
 		c.Solar2PowerTopic,
 		c.MultiplusACPowerTopic,
 		c.MultiplusACInVoltageTopic,
+		c.MultiplusACInFreqTopic,
 		c.SitePowerTopic,
 		c.Battery3SOCTopic,
-		c.GridStatusTopic,
-		c.ACFrequencyTopic,
 		c.PowerwallSOCTopic,
 		c.DynamicAutoTopic,
 		c.MultiplusSetpointCmdTopic,
@@ -174,7 +173,6 @@ func (c DynamicInputConfig) Topics() []string {
 
 // ExtractDynamicInput extracts values from DisplayData for the dynamic controller.
 func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInput {
-	gridAvailable := data.GetBoolean(config.GridStatusTopic)
 	dynamicAutoEnabled := data.GetBoolean(config.DynamicAutoTopic)
 	carChargingEnabled := data.GetBoolean(config.CarChargingEnabledTopic)
 	carChargingActive := data.GetBoolean(config.CarChargingActiveTopic)
@@ -189,8 +187,6 @@ func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInp
 		Inverter1to9Power:     -data.SumTopics(config.Inverter1to9PowerTopics),
 		MultiplusACPower:      data.GetFloat(config.MultiplusACPowerTopic).Current,
 		Battery3SOC:           data.GetFloat(config.Battery3SOCTopic).Current,
-		GridAvailable:         gridAvailable,
-		ACFreqP100_5Min:       data.GetPercentile(config.ACFrequencyTopic, P100, Window5Min),
 		PowerwallSOC:          data.GetFloat(config.PowerwallSOCTopic).Current,
 		PowerwallSOCAvailable: data.GetBoolean(config.PowerwallSOCAvailTopic),
 		DynamicAutoEnabled:    dynamicAutoEnabled,
@@ -210,8 +206,9 @@ func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInp
 		Solar4BatteryCurrent:  data.GetFloat(config.Solar4BatteryCurrentTopic).Current,
 		PowerhouseNetPower:    data.GetFloat(config.PowerhouseNetPowerTopic).Current,
 		// Already in W: statsWorker converts this topic via kiloToBaseUnitTopics.
-		SitePower:            data.GetFloat(config.SitePowerTopic).Current,
-		MultiplusACInVoltage: data.GetFloat(config.MultiplusACInVoltageTopic).Current,
+		SitePower:              data.GetFloat(config.SitePowerTopic).Current,
+		MultiplusACInVoltage:   data.GetFloat(config.MultiplusACInVoltageTopic).Current,
+		MultiplusACInFrequency: data.GetFloat(config.MultiplusACInFreqTopic).Current,
 		// Already in Wh: statsWorker converts this topic via kiloToBaseUnitTopics.
 		ForecastRemainingWh: data.GetFloat(config.ForecastRemainingTopic).Current,
 		DetailedForecast:    forecast,
