@@ -306,20 +306,6 @@ func TestCalculateDynamic_FreqLimit_TopOfBand_PreventsDischarge(t *testing.T) {
 	assert.InDelta(t, 0.0, debug.FreqCapW, 0.001)
 }
 
-func TestCalculateDynamic_FreqLimit_MidBand_CapsDischarge(t *testing.T) {
-	// 50.75Hz → 2750W; a 3kW demand is cut to it.
-	state := makeTestDynamicState()
-	input := makeBaseDynamicInput()
-	input.MultiplusACInFrequency = 50.75
-	input.HouseLoad = 3000
-
-	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
-	want := frequencyCurveW(50.75)
-	assert.InDelta(t, 2750, want, 0.001)
-	assert.InDelta(t, -want, setpoint, 0.001)
-	assert.InDelta(t, 50.75, debug.GridFreqHz, 0.001)
-}
-
 func TestCalculateDynamic_FreqLimit_IgnoresPowerwall(t *testing.T) {
 	// Grid-off with a full Powerwall no longer blocks discharge on its own: frequency decides.
 	state := makeTestDynamicState()
@@ -1357,49 +1343,70 @@ func TestVoltageCap_RelaxesBelowTransferLimit(t *testing.T) {
 
 // --- frequency limit tests ---
 
-func TestFrequencyCurve_Shape(t *testing.T) {
-	// Unlimited below 50.25Hz, then 1kW/Hz down to 0 at 53.5Hz.
-	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(49.8), 0.001)  // PW2 wants charge
-	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(50.10), 0.001) // normal dither point
-	assert.InDelta(t, 3250, frequencyCurveW(freqCapStartHz), 0.001)
-	assert.InDelta(t, 2500, frequencyCurveW(51.0), 0.001)
-	assert.InDelta(t, 1500, frequencyCurveW(52.0), 0.001)
-	assert.InDelta(t, 0.0, frequencyCurveW(freqCapEndHz), 0.001)
-	assert.InDelta(t, 0.0, frequencyCurveW(55.0), 0.001)
-	assert.InDelta(t, dynamicMaxDischargeW, frequencyCurveW(0), 0.001) // no reading never binds
+func TestFrequencyLineFraction(t *testing.T) {
+	assert.InDelta(t, 1.0, frequencyLineFraction(freqCapStartHz), 0.001)
+	assert.InDelta(t, 0.5, frequencyLineFraction((freqCapStartHz+freqCapEndHz)/2), 0.001)
+	assert.InDelta(t, 0.0, frequencyLineFraction(freqCapEndHz), 0.001)
+	assert.InDelta(t, 0.0, frequencyLineFraction(55.0), 0.001)
 }
 
-func TestFrequencyCap_DropsImmediately_RelaxesAtRate(t *testing.T) {
+func TestFrequencyCap_ReleasedBelowStart(t *testing.T) {
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 50.0, 0)
-	assert.InDelta(t, dynamicMaxDischargeW, state.freqCapW, 0.001)
+	for _, hz := range []float64{0, 49.8, 50.0, 50.10} { // no reading, PW2 wants charge, content, dither
+		c := updateFrequencyCap(state, hz, hz, 2000, 1)
+		assert.InDelta(t, dynamicMaxDischargeW, c.MaxDischarge, 0.001, "%.2fHz", hz)
+	}
+}
 
-	// Frequency jumps: the limit follows straight down, regardless of dt.
-	c := updateFrequencyCap(state, 51.0, 51.0, 1)
-	assert.InDelta(t, frequencyCurveW(51.0), c.MaxDischarge, 0.001)
+func TestFrequencyCap_LatchesActualOnEntry_FollowsLine(t *testing.T) {
+	state := &DynamicInverterState{}
+	updateFrequencyCap(state, 50.0, 50.0, 2000, 0)
 
-	// Frequency recovers: the limit rises only at freqCapRelaxRateWps.
-	low := c.MaxDischarge
-	c = updateFrequencyCap(state, 50.0, 50.0, 2)
+	// Crossing in at 51Hz latches the 2kW being discharged: 2000 × 2.5/3.25.
+	c := updateFrequencyCap(state, 51.0, 51.0, 2000, 1)
+	assert.InDelta(t, 2000*2.5/3.25, c.MaxDischarge, 0.001)
+	assert.InDelta(t, 2000, state.freqPrefW, 0.001)
+
+	// Output changes mid-event: Pref doesn't follow it.
+	c = updateFrequencyCap(state, 51.0, 51.0, 1200, 1)
+	assert.InDelta(t, 2000*2.5/3.25, c.MaxDischarge, 0.001)
+
+	// Frequency eases within the band: the limit recovers along the line, never past Pref.
+	c = updateFrequencyCap(state, 50.25, 50.25, 1200, 60)
+	assert.InDelta(t, 2000, c.MaxDischarge, 0.001)
+}
+
+func TestFrequencyCap_ChargingAtEntry_NoDischarge(t *testing.T) {
+	state := &DynamicInverterState{}
+	updateFrequencyCap(state, 50.0, 50.0, 0, 0)
+	c := updateFrequencyCap(state, 50.5, 50.5, 0, 1)
+	assert.InDelta(t, 0.0, c.MaxDischarge, 0.001)
+}
+
+func TestFrequencyCap_ReleaseRelaxesAtRate_ReentryRelatches(t *testing.T) {
+	state := &DynamicInverterState{}
+	updateFrequencyCap(state, 50.0, 50.0, 3000, 0)
+	low := updateFrequencyCap(state, 52.0, 52.0, 3000, 1).MaxDischarge // 3000 × 1.5/3.25
+
+	// Back under the start: released, but the limit only rises at freqCapRelaxRateWps.
+	c := updateFrequencyCap(state, 50.2, 50.2, 1000, 2)
 	assert.InDelta(t, low+2*freqCapRelaxRateWps, c.MaxDischarge, 0.001)
-}
 
-func TestFrequencyCap_FreshStateStartsOnCurve(t *testing.T) {
-	state := &DynamicInverterState{}
-	c := updateFrequencyCap(state, 52.0, 52.0, 0)
-	assert.InDelta(t, frequencyCurveW(52.0), c.MaxDischarge, 0.001)
+	// Crossing in again latches the new actual output.
+	updateFrequencyCap(state, 50.25, 50.25, 1000, 1)
+	assert.InDelta(t, 1000, state.freqPrefW, 0.001)
 }
 
 func TestFrequencyCap_RawPastZeroPoint_CutsWithoutSmoothing(t *testing.T) {
-	// Smoothed frequency still near nominal, but one raw reading at/past the zero point
+	// Smoothed frequency still low in the band, but one raw reading at/past the zero point
 	// cuts the limit straight to 0, then it relaxes at the normal rate.
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 50.0, 0)
+	updateFrequencyCap(state, 50.0, 50.0, 2000, 0)
 
-	c := updateFrequencyCap(state, 50.8, 53.70, 1) // 53.70: first lattice point past 53.5
+	c := updateFrequencyCap(state, 50.8, 53.70, 2000, 1) // 53.70: first lattice point past 53.5
 	assert.InDelta(t, 0.0, c.MaxDischarge, 0.001)
 
-	c = updateFrequencyCap(state, 50.8, 53.41, 1) // just under: back on the smoothed curve
+	c = updateFrequencyCap(state, 50.8, 53.41, 2000, 1) // just under: back on the smoothed line
 	assert.InDelta(t, freqCapRelaxRateWps, c.MaxDischarge, 0.001)
 }
 

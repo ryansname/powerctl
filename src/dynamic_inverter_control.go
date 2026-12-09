@@ -173,16 +173,18 @@ const (
 
 	// --- frequency discharge limit -------------------------------------------
 	// Off-grid, the Powerwall raises frequency to curtail generation it cannot
-	// absorb. From freqCapStartHz, MaxDischarge falls in a straight line with smoothed
-	// grid frequency, freqCapSlopeWPerHz down to 0 at freqCapEndHz (3.25kW at the
-	// start, under what the Multiplus usually runs to, so the step from unlimited
-	// rarely bites). Below the start it never binds: the Powerwall sits at ~49.8Hz
-	// when it wants charge and ~50Hz when content. Shedding the Multiplus only lets
-	// the DC-coupled Solar 3/4 charge B3 or throttle, never trips anything, and the
-	// slope is gentle enough that output fades rather than toggles.
-	freqCapStartHz     = 50.25
-	freqCapEndHz       = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
-	freqCapSlopeWPerHz = 1000.0
+	// absorb. Modelled on the AS/NZS 4777.2 over-frequency response: when smoothed
+	// frequency reaches freqCapStartHz, the actual discharge at that moment is
+	// latched as Pref, and while above it MaxDischarge follows a straight line from
+	// Pref down to 0 at freqCapEndHz. Starting from real output there is no step
+	// and every Hz sheds the same share, whatever the Multiplus was doing; within
+	// the band the limit can recover along the line but never past Pref, so load
+	// that grows mid-event lands on the Powerwall. Below freqCapStartHz it is
+	// released (the Powerwall sits at ~49.8Hz wanting charge, ~50Hz content).
+	// Shedding the Multiplus only lets the DC-coupled Solar 3/4 charge B3 or
+	// throttle, never trips anything.
+	freqCapStartHz = 50.25
+	freqCapEndHz   = 53.5 // 1Hz under the Powerwall's 54.5Hz maximum
 	// freqEMATau smooths the Multiplus frequency reading. It is quantised to a
 	// ~0.26Hz lattice (cycle-timed: ~9720/n Hz) and dithers between neighbouring
 	// points, so a time-weighted average recovers the frequency between them and
@@ -222,6 +224,10 @@ type DynamicInverterState struct {
 	freqCapW    float64
 	freqCapInit bool
 	freqCapAt   time.Time
+	// freqPrefW is the discharge latched as the frequency crossed freqCapStartHz;
+	// freqLatched is whether one is held.
+	freqPrefW   float64
+	freqLatched bool
 }
 
 // DynamicDebugInfo contains mode states for the dynamic controller debug output.
@@ -250,6 +256,7 @@ type DynamicDebugInfo struct {
 	CableNetW   float64 // W, measured cable flow feeding the same ceiling as a failsafe
 	GridFreqHz  float64 // Hz, smoothed Multiplus AC-in frequency driving FreqCapW
 	FreqCapW    float64 // W, current discharge limit from the frequency curve
+	FreqPrefW   float64 // W, discharge latched when the frequency crossed into the band; 0 once released
 }
 
 // DynamicModeConstraint encodes a mode's desired setpoint and its allowed range.
@@ -436,29 +443,37 @@ func stepVoltageCap(input DynamicInput, state *DynamicInverterState) DynamicMode
 	)
 }
 
-// frequencyCurveW is the discharge limit (W) for a grid frequency: dynamicMaxDischargeW
-// below freqCapStartHz (so no reading, 0Hz, never binds), then freqCapSlopeWPerHz per Hz
-// below freqCapEndHz, and 0 past it.
-func frequencyCurveW(hz float64) float64 {
-	if hz < freqCapStartHz {
-		return dynamicMaxDischargeW
-	}
-	return clamp(freqCapSlopeWPerHz*(freqCapEndHz-hz), 0, dynamicMaxDischargeW)
+// frequencyLineFraction is the share of Pref allowed at a frequency inside the band:
+// 1 at freqCapStartHz, 0 at freqCapEndHz and beyond.
+func frequencyLineFraction(hz float64) float64 {
+	return clamp((freqCapEndHz-hz)/(freqCapEndHz-freqCapStartHz), 0, 1)
 }
 
-// updateFrequencyCap steps the frequency discharge limit toward the curve at the
-// smoothed frequency: down at once, up at no more than freqCapRelaxRateWps, so a
-// reading dithering across lattice points settles on the lower limit instead of
-// bouncing. A raw reading at or past freqCapEndHz skips the smoothing and cuts to 0:
-// a full Powerwall gives only a short window up there before it drops the whole
-// house. A fresh state starts on the curve. Charging is never limited.
+// updateFrequencyCap steps the frequency discharge limit. At or above freqCapStartHz
+// (smoothed) it latches the current actual discharge as Pref on entry and targets
+// Pref along the line; below it, it releases to dynamicMaxDischargeW. The limit
+// moves down at once and up at no more than freqCapRelaxRateWps, so a reading
+// dithering across lattice points settles low instead of bouncing. A raw reading at
+// or past freqCapEndHz skips the smoothing and cuts to 0: a full Powerwall gives only
+// a short window up there before it drops the whole house. A fresh state starts on
+// its target. Charging is never limited.
 func updateFrequencyCap(
 	state *DynamicInverterState,
 	smoothedHz float64,
 	rawHz float64,
+	actualDischargeW float64,
 	dt float64,
 ) DynamicModeConstraint {
-	target := frequencyCurveW(smoothedHz)
+	target := dynamicMaxDischargeW
+	if smoothedHz >= freqCapStartHz {
+		if !state.freqLatched {
+			state.freqPrefW = clamp(actualDischargeW, 0, dynamicMaxDischargeW)
+			state.freqLatched = true
+		}
+		target = state.freqPrefW * frequencyLineFraction(smoothedHz)
+	} else {
+		state.freqLatched = false
+	}
 	if rawHz >= freqCapEndHz {
 		target = 0
 	}
@@ -468,6 +483,14 @@ func updateFrequencyCap(
 	}
 	state.freqCapW = min(target, state.freqCapW+freqCapRelaxRateWps*dt)
 	return DynamicModeConstraint{MaxDischarge: state.freqCapW, MaxCharge: dynamicMaxChargeW}
+}
+
+// freqPrefDebug is the latched Pref while one is held, else 0.
+func freqPrefDebug(state *DynamicInverterState) float64 {
+	if !state.freqLatched {
+		return 0
+	}
+	return state.freqPrefW
 }
 
 // frequencyCapDt is voltageCapDt for the frequency limit's own step clock.
@@ -728,7 +751,13 @@ func calculateDynamicSetpoint(
 	// Frequency limit: discharge tapers off as the Powerwall raises frequency.
 	// Charging is still allowed so excess generation is absorbed rather than wasted.
 	gridFreq := state.freqEMA.Update(input.MultiplusACInFrequency)
-	freq := updateFrequencyCap(state, gridFreq, input.MultiplusACInFrequency, frequencyCapDt(state, time.Now()))
+	freq := updateFrequencyCap(
+		state,
+		gridFreq,
+		input.MultiplusACInFrequency,
+		max(0, -input.MultiplusACPower),
+		frequencyCapDt(state, time.Now()),
+	)
 
 	intent, priority, carStatus := intentConstraint(input, state, busLoad)
 
@@ -829,6 +858,7 @@ func calculateDynamicSetpoint(
 		CableNetW:       input.PowerhouseNetPower,
 		GridFreqHz:      gridFreq,
 		FreqCapW:        freq.MaxDischarge,
+		FreqPrefW:       freqPrefDebug(state),
 		// Projected EOD energy if only battery-side solar charges B3 (no powerhouse charging):
 		// current stored energy + forecast solar, in kWh.
 		B3ExpectedFinalKwh: (input.Battery3SOC/100*input.Battery3CapacityWh + input.SolarMultiplier*input.ForecastRemainingWh) / 1000,
