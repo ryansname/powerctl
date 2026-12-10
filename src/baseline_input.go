@@ -14,7 +14,6 @@ type BaselineInputConfig struct {
 	Battery2EnergyTopic      string
 	Battery2SolarPowerTopics []string
 	Solar1PowerTopic         string
-	Solar2PowerTopic         string
 	GridStatusTopic          string
 	MultiplusACInFreqTopic   string
 	ForecastRemainingTopic   string
@@ -32,9 +31,7 @@ type BaselineInput struct {
 	Battery2Voltage     float64
 	Battery2EnergyWh    float64
 	Battery2SolarPower  float64 // W, Solar 5 (Battery 2's charger)
-	Solar1Power         float64
 	Solar1P90_15Min     float64
-	Solar2Power         float64
 	GridAvailable       bool
 	// MultiplusFreqP100_5Min is the highest Multiplus AC-in frequency over 5 minutes:
 	// one high reading holds overflow/forecast for that long.
@@ -56,7 +53,6 @@ func (c BaselineInputConfig) Topics() []string {
 		c.Battery2VoltageTopic,
 		c.Battery2EnergyTopic,
 		c.Solar1PowerTopic,
-		c.Solar2PowerTopic,
 		c.GridStatusTopic,
 		c.MultiplusACInFreqTopic,
 		c.ForecastRemainingTopic,
@@ -89,9 +85,7 @@ func ExtractBaselineInput(data DisplayData, config BaselineInputConfig) Baseline
 		Battery2Voltage:        data.GetFloat(config.Battery2VoltageTopic).Current,
 		Battery2EnergyWh:       data.GetFloat(config.Battery2EnergyTopic).Current,
 		Battery2SolarPower:     data.SumTopics(config.Battery2SolarPowerTopics),
-		Solar1Power:            data.GetFloat(config.Solar1PowerTopic).Current,
 		Solar1P90_15Min:        data.GetPercentile(config.Solar1PowerTopic, P90, Window15Min),
-		Solar2Power:            data.GetFloat(config.Solar2PowerTopic).Current,
 		GridAvailable:          gridAvailable,
 		MultiplusFreqP100_5Min: data.GetPercentile(config.MultiplusACInFreqTopic, P100, Window5Min),
 		ForecastRemainingWh:    data.GetFloat(config.ForecastRemainingTopic).Current,

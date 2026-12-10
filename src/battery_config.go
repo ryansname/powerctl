@@ -143,7 +143,6 @@ func BuildBaselineInverterConfig(battery2 BatteryConfig) BaselineInverterConfig 
 		Battery2EnergyTopic:      TopicBattery2Energy,
 		Battery2SolarPowerTopics: battery2.InflowPowerTopics,
 		Solar1PowerTopic:         TopicSolar1Power,
-		Solar2PowerTopic:         topicSolar2ACPower,
 		GridStatusTopic:          "homeassistant/binary_sensor/home_sweet_home_grid_status_2/state",
 		MultiplusACInFreqTopic:   topicMultiplusACInFrequency,
 		ForecastRemainingTopic:   TopicSolcastForecastRemaining,

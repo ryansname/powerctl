@@ -34,7 +34,6 @@ func makeBaselineDisplayData() (DisplayData, BaselineInputConfig) {
 		Battery2EnergyTopic:      testTopicB2Energy,
 		Battery2SolarPowerTopics: []string{"solar5p"},
 		Solar1PowerTopic:         testTopicSolar1,
-		Solar2PowerTopic:         testTopicSolar2,
 		GridStatusTopic:          testTopicGrid,
 		MultiplusACInFreqTopic:   "mpfreq",
 		ForecastRemainingTopic:   "forecastwh",
@@ -84,9 +83,7 @@ func TestExtractBaselineInput(t *testing.T) {
 	assert.InDelta(t, 52.1, input.Battery2Voltage, 0.001)
 	assert.InDelta(t, 8500.0, input.Battery2EnergyWh, 0.001)
 	assert.InDelta(t, 650.0, input.Battery2SolarPower, 0.001)
-	assert.InDelta(t, 1200.0, input.Solar1Power, 0.001)
 	assert.InDelta(t, 900.0, input.Solar1P90_15Min, 0.001)
-	assert.InDelta(t, 800.0, input.Solar2Power, 0.001)
 	assert.True(t, input.GridAvailable)
 	assert.InDelta(t, 50.36, input.MultiplusFreqP100_5Min, 0.001)
 	assert.InDelta(t, 12000.0, input.ForecastRemainingWh, 0.001)

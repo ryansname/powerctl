@@ -65,7 +65,6 @@ type BaselineInverterState struct {
 	overflow2      BatteryOverflowState
 	forecastExcess governor.ForecastExcessState
 
-	gridOffSolarMax    governor.RollingMinMax
 	battery2VoltageMin governor.RollingMinMax
 	baselineEngaged    bool // overnight latch; starts released, so a restart follows the same rules
 
@@ -166,15 +165,6 @@ func selectBaselineMode(
 		&state.forecastExcess,
 	)
 
-	// Grid off: disable per-battery modes when solar is consistently high (≥3kW over 1h)
-	if !input.GridAvailable {
-		state.gridOffSolarMax.Update(input.Solar1Power + input.Solar2Power)
-		if state.gridOffSolarMax.Max() >= 3000 {
-			overflow2.Watts = 0
-			forecastExcess2.Watts = 0
-		}
-	}
-
 	// Whole inverters only: calculateInverterCount rounds up, which would overshoot.
 	w := config.WattsPerInverter
 	pairW := baselineInverterPair * w
@@ -252,7 +242,6 @@ func baselineInverterControl(
 				config.OverflowSOCTurnOffStart, config.OverflowSOCTurnOffEnd,
 			),
 		},
-		gridOffSolarMax:    governor.NewRollingMinMax(60),
 		battery2VoltageMin: governor.NewRollingMinMax(15),
 		socLimit2:          governor.NewSteppedHysteresis(b2Count, true, 15, 25, 12.5, 22.5),
 		powerCutAllow2:     governor.NewSteppedHysteresis(1, true, 53, 53, 47, 47),
