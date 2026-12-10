@@ -179,7 +179,12 @@ const (
 	// Pref down to 0 at freqCapEndHz. Starting from real output there is no step
 	// and every Hz sheds the same share, whatever the Multiplus was doing; within
 	// the band the limit can recover along the line but never past Pref, so load
-	// that grows mid-event lands on the Powerwall. Below the start it is released.
+	// that grows mid-event lands on the Powerwall. While above the start Pref drains
+	// toward 0, handing load back to the AC PV the Powerwall curtailed (left alone
+	// the two settle partway down their lines, with B3 discharging while PV is
+	// thrown away). Below the start the cap holds at Pref for freqReleaseHold
+	// before it is released, so the AC PV rebounds first; going back above resumes
+	// the same drain rather than re-latching.
 	// Off-grid the start is freqCapStartHz: the Powerwall holds ~49.8Hz wanting
 	// charge and ~50Hz content, and Primo derates from 50.25Hz, so the Multiplus
 	// sheds alongside it. Grid-on the grid sets frequency and shedding achieves
@@ -197,7 +202,16 @@ const (
 	// turns ~1kW curve steps into a continuous limit.
 	freqEMATau = 5 * time.Second
 	// freqCapRelaxRateWps is how fast the limit may rise; it falls immediately.
-	freqCapRelaxRateWps = 50.0
+	// Slow, as the Primo is slow to come back once it has derated.
+	freqCapRelaxRateWps = 10.0
+	// Below freqCapFastRelaxHz the Powerwall is short of power, not just content:
+	// the hold is skipped and the limit relaxes at freqCapFastRelaxRateWps.
+	freqCapFastRelaxHz      = 49.0
+	freqCapFastRelaxRateWps = 100.0
+	// freqPrefDrainWps is how fast Pref falls while the frequency is above the start.
+	freqPrefDrainWps = 10.0
+	// freqReleaseHold is how long the frequency must stay below the start to release.
+	freqReleaseHold = 60 * time.Second
 
 	priorityCarCharge = "CarCharge"
 	priorityCharge    = "Charge"
@@ -230,10 +244,12 @@ type DynamicInverterState struct {
 	freqCapW    float64
 	freqCapInit bool
 	freqCapAt   time.Time
-	// freqPrefW is the discharge latched as the frequency crossed the start;
-	// freqLatched is whether one is held.
+	// freqPrefW is the discharge latched as the frequency crossed the start, drained
+	// since; freqLatched is whether one is held. freqBelowS is how long the latch
+	// has been below the start, toward freqReleaseHold.
 	freqPrefW   float64
 	freqLatched bool
+	freqBelowS  float64
 }
 
 // DynamicDebugInfo contains mode states for the dynamic controller debug output.
@@ -478,9 +494,11 @@ func smoothFrequency(state *DynamicInverterState, rawHz float64) float64 {
 }
 
 // updateFrequencyCap steps the frequency discharge limit. At or above startHz
-// (smoothed) it latches the current actual discharge as Pref on entry and targets
-// Pref along the line; below it, it releases to dynamicMaxDischargeW. The limit
-// moves down at once and up at no more than freqCapRelaxRateWps, so a reading
+// (smoothed) it latches the current actual discharge as Pref on entry, then drains
+// Pref and targets it along the line; below it, it holds Pref for freqReleaseHold,
+// then releases to dynamicMaxDischargeW. The limit
+// moves down at once and up at no more than freqCapRelaxRateWps (below
+// freqCapFastRelaxHz it releases at once and relaxes faster), so a reading
 // dithering across lattice points settles low instead of bouncing. A fresh state
 // starts on its target. Charging is never limited.
 func updateFrequencyCap(
@@ -490,21 +508,35 @@ func updateFrequencyCap(
 	startHz float64,
 	dt float64,
 ) DynamicModeConstraint {
+	fastRelax := smoothedHz > 0 && smoothedHz < freqCapFastRelaxHz
 	target := dynamicMaxDischargeW
-	if smoothedHz >= startHz {
-		if !state.freqLatched {
+	switch {
+	case smoothedHz >= startHz:
+		if state.freqLatched {
+			state.freqPrefW = max(0, state.freqPrefW-freqPrefDrainWps*dt)
+		} else {
 			state.freqPrefW = clamp(actualDischargeW, 0, dynamicMaxDischargeW)
 			state.freqLatched = true
 		}
+		state.freqBelowS = 0
 		target = state.freqPrefW * frequencyLineFraction(smoothedHz, startHz)
-	} else {
-		state.freqLatched = false
+	case state.freqLatched:
+		state.freqBelowS += dt
+		if fastRelax || state.freqBelowS >= freqReleaseHold.Seconds() {
+			state.freqLatched = false
+		} else {
+			target = state.freqPrefW
+		}
 	}
 	if !state.freqCapInit {
 		state.freqCapW = target
 		state.freqCapInit = true
 	}
-	state.freqCapW = min(target, state.freqCapW+freqCapRelaxRateWps*dt)
+	relaxRate := freqCapRelaxRateWps
+	if fastRelax {
+		relaxRate = freqCapFastRelaxRateWps
+	}
+	state.freqCapW = min(target, state.freqCapW+relaxRate*dt)
 	return DynamicModeConstraint{MaxDischarge: state.freqCapW, MaxCharge: dynamicMaxChargeW}
 }
 

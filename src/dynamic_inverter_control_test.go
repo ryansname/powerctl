@@ -1368,12 +1368,13 @@ func TestFrequencyCap_LatchesActualOnEntry_FollowsLine(t *testing.T) {
 	assert.InDelta(t, 2000, state.freqPrefW, 0.001)
 
 	// Output changes mid-event: Pref doesn't follow it.
-	c = updateFrequencyCap(state, 51.0, 1200, freqCapStartHz, 1)
+	c = updateFrequencyCap(state, 51.0, 1200, freqCapStartHz, 0)
 	assert.InDelta(t, 2000*2.5/3.25, c.MaxDischarge, 0.001)
 
-	// Frequency eases within the band: the limit recovers along the line, never past Pref.
+	// Frequency eases within the band: the limit recovers along the line, never past
+	// the (draining) Pref.
 	c = updateFrequencyCap(state, 50.25, 1200, freqCapStartHz, 60)
-	assert.InDelta(t, 2000, c.MaxDischarge, 0.001)
+	assert.InDelta(t, 2000-60*freqPrefDrainWps, c.MaxDischarge, 0.001)
 }
 
 func TestFrequencyCap_ChargingAtEntry_NoDischarge(t *testing.T) {
@@ -1383,18 +1384,65 @@ func TestFrequencyCap_ChargingAtEntry_NoDischarge(t *testing.T) {
 	assert.InDelta(t, 0.0, c.MaxDischarge, 0.001)
 }
 
-func TestFrequencyCap_ReleaseRelaxesAtRate_ReentryRelatches(t *testing.T) {
+func TestFrequencyCap_PrefDrainsToZeroWhileAboveStart(t *testing.T) {
+	// Steady just above the start (line ≈ 1): the cap bleeds down at the drain rate
+	// instead of holding, until the Multiplus is out of the way.
 	state := &DynamicInverterState{}
-	updateFrequencyCap(state, 50.0, 3000, freqCapStartHz, 0)
-	low := updateFrequencyCap(state, 52.0, 3000, freqCapStartHz, 1).MaxDischarge // 3000 × 1.5/3.25
+	updateFrequencyCap(state, 50.0, 1500, freqCapStartHz, 0)
+	updateFrequencyCap(state, 50.25, 1500, freqCapStartHz, 0)
 
-	// Back under the start: released, but the limit only rises at freqCapRelaxRateWps.
-	c := updateFrequencyCap(state, 50.2, 1000, freqCapStartHz, 2)
-	assert.InDelta(t, low+2*freqCapRelaxRateWps, c.MaxDischarge, 0.001)
+	c := updateFrequencyCap(state, 50.25, 1500, freqCapStartHz, 30)
+	assert.InDelta(t, 1500-30*freqPrefDrainWps, c.MaxDischarge, 0.001)
 
-	// Crossing in again latches the new actual output.
-	updateFrequencyCap(state, 50.25, 1000, freqCapStartHz, 1)
-	assert.InDelta(t, 1000, state.freqPrefW, 0.001)
+	for range 40 {
+		c = updateFrequencyCap(state, 50.25, 1500, freqCapStartHz, 5)
+	}
+	assert.InDelta(t, 0.0, c.MaxDischarge, 0.001)
+	assert.InDelta(t, 0.0, state.freqPrefW, 0.001)
+}
+
+func TestFrequencyCap_HoldsPrefBeforeRelease_ThenRelaxes(t *testing.T) {
+	state := &DynamicInverterState{}
+	updateFrequencyCap(state, 50.0, 1000, freqCapStartHz, 0)
+	updateFrequencyCap(state, 50.25, 1000, freqCapStartHz, 0)
+
+	// Below the start: still latched, cap held at Pref (no drain, no recovery).
+	c := updateFrequencyCap(state, 50.1, 1000, freqCapStartHz, freqReleaseHold.Seconds()-5)
+	assert.InDelta(t, 1000, c.MaxDischarge, 0.001)
+	assert.True(t, state.freqLatched)
+
+	// Back above inside the hold: the same Pref resumes draining, no re-latch from
+	// actual output, and the hold starts over.
+	c = updateFrequencyCap(state, 50.25, 3000, freqCapStartHz, 5)
+	assert.InDelta(t, 1000-5*freqPrefDrainWps, c.MaxDischarge, 0.001)
+	c = updateFrequencyCap(state, 50.1, 3000, freqCapStartHz, freqReleaseHold.Seconds()-5)
+	assert.True(t, state.freqLatched)
+	held := c.MaxDischarge
+
+	// The hold runs out: released, and the cap climbs from Pref at the relax rate.
+	c = updateFrequencyCap(state, 50.1, 3000, freqCapStartHz, 5)
+	assert.False(t, state.freqLatched)
+	assert.InDelta(t, held+5*freqCapRelaxRateWps, c.MaxDischarge, 0.001)
+
+	// Crossing in again after release latches the new actual output.
+	updateFrequencyCap(state, 50.25, 1200, freqCapStartHz, 1)
+	assert.InDelta(t, 1200, state.freqPrefW, 0.001)
+}
+
+func TestFrequencyCap_UnderFrequencySkipsHold_RelaxesFast(t *testing.T) {
+	state := &DynamicInverterState{}
+	updateFrequencyCap(state, 50.0, 1000, freqCapStartHz, 0)
+	updateFrequencyCap(state, 50.25, 1000, freqCapStartHz, 0)
+
+	// The Powerwall drags the frequency under 49Hz: released straight away, no hold,
+	// and the cap climbs at the fast rate.
+	c := updateFrequencyCap(state, 48.9, 1000, freqCapStartHz, 5)
+	assert.False(t, state.freqLatched)
+	assert.InDelta(t, 1000+5*freqCapFastRelaxRateWps, c.MaxDischarge, 0.001)
+
+	// Back between 49Hz and the start: the normal rate.
+	c = updateFrequencyCap(state, 49.8, 1000, freqCapStartHz, 5)
+	assert.InDelta(t, 1000+5*freqCapFastRelaxRateWps+5*freqCapRelaxRateWps, c.MaxDischarge, 0.001)
 }
 
 func TestSmoothFrequency_RawPastZeroPointResetsEMA(t *testing.T) {
@@ -1441,7 +1489,7 @@ func TestFrequencyCapStart_GridOnNeedsAMuchHigherReading(t *testing.T) {
 	assert.InDelta(t, 2000*0.5, c.MaxDischarge, 0.001)
 
 	// The grid drops mid-event: the start moves down, which only lowers the cap.
-	c = updateFrequencyCap(state, 52.25, 2000, frequencyCapStart(false), 1)
+	c = updateFrequencyCap(state, 52.25, 2000, frequencyCapStart(false), 0)
 	assert.InDelta(t, 2000*1.25/3.25, c.MaxDischarge, 0.001)
 }
 
