@@ -55,6 +55,15 @@ func (e *EMA) updateAt(value float64, now time.Time) float64 {
 	return e.value
 }
 
+// Reset replaces the smoothed value, as if every past sample had read value.
+func (e *EMA) Reset(value float64) {
+	e.value = value
+	if !e.inited {
+		e.last = time.Now()
+		e.inited = true
+	}
+}
+
 // Value returns the current smoothed value (0 before the first Update).
 func (e *EMA) Value() float64 {
 	return e.value

@@ -465,18 +465,27 @@ func frequencyLineFraction(hz, startHz float64) float64 {
 	return clamp((freqCapEndHz-hz)/(freqCapEndHz-startHz), 0, 1)
 }
 
+// smoothFrequency folds a raw Multiplus frequency reading into the EMA. A reading at
+// or past freqCapEndHz resets the EMA to it, so the line hits 0 at once and recovers
+// from the spike rather than from a smoothed value that lagged below it: a full
+// Powerwall gives only a short window up there before it drops the whole house.
+func smoothFrequency(state *DynamicInverterState, rawHz float64) float64 {
+	state.freqEMA.Update(rawHz)
+	if rawHz >= freqCapEndHz {
+		state.freqEMA.Reset(rawHz)
+	}
+	return state.freqEMA.Value()
+}
+
 // updateFrequencyCap steps the frequency discharge limit. At or above startHz
 // (smoothed) it latches the current actual discharge as Pref on entry and targets
 // Pref along the line; below it, it releases to dynamicMaxDischargeW. The limit
 // moves down at once and up at no more than freqCapRelaxRateWps, so a reading
-// dithering across lattice points settles low instead of bouncing. A raw reading at
-// or past freqCapEndHz skips the smoothing and cuts to 0: a full Powerwall gives only
-// a short window up there before it drops the whole house. A fresh state starts on
-// its target. Charging is never limited.
+// dithering across lattice points settles low instead of bouncing. A fresh state
+// starts on its target. Charging is never limited.
 func updateFrequencyCap(
 	state *DynamicInverterState,
 	smoothedHz float64,
-	rawHz float64,
 	actualDischargeW float64,
 	startHz float64,
 	dt float64,
@@ -490,9 +499,6 @@ func updateFrequencyCap(
 		target = state.freqPrefW * frequencyLineFraction(smoothedHz, startHz)
 	} else {
 		state.freqLatched = false
-	}
-	if rawHz >= freqCapEndHz {
-		target = 0
 	}
 	if !state.freqCapInit {
 		state.freqCapW = target
@@ -759,11 +765,10 @@ func calculateDynamicSetpoint(
 
 	// Frequency limit: discharge tapers off as the Powerwall raises frequency.
 	// Charging is still allowed so excess generation is absorbed rather than wasted.
-	gridFreq := state.freqEMA.Update(input.MultiplusACInFrequency)
+	gridFreq := smoothFrequency(state, input.MultiplusACInFrequency)
 	freq := updateFrequencyCap(
 		state,
 		gridFreq,
-		input.MultiplusACInFrequency,
 		max(0, -input.MultiplusACPower),
 		frequencyCapStart(input.GridAvailable),
 		frequencyCapDt(state, time.Now()),

@@ -77,3 +77,14 @@ func TestEMA_ZeroTauPassThrough(t *testing.T) {
 	assert.Equal(t, 9.0, e.updateAt(9, emaAt(1)))
 	assert.Equal(t, 9.0, e.Value())
 }
+
+func TestEMA_ResetReplacesValue(t *testing.T) {
+	e := NewEMA(10 * time.Second)
+	e.updateAt(50, emaAt(0))
+	e.updateAt(50, emaAt(10))
+	e.Reset(53.7)
+	assert.Equal(t, 53.7, e.Value())
+	// Smoothing carries on from the reset value.
+	assert.Less(t, e.updateAt(50, emaAt(20)), 53.7)
+	assert.Greater(t, e.Value(), 50.0)
+}
