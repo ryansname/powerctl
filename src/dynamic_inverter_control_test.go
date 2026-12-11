@@ -794,6 +794,7 @@ func TestCalculateDynamic_B3DischargeLimit_SupplyCapped(t *testing.T) {
 	state := makeTestDynamicState()
 	input := makeBaseDynamicInput()
 	input.Battery3SOC = 12
+	input.PowerwallSOCAvailable = false // isolate from the balance offsets
 	input.HouseLoad = 2000
 	input.Solar1Power = 0
 
@@ -844,6 +845,34 @@ func TestPowerwallOffset_HeldFlatBeyondEnds(t *testing.T) {
 func TestPowerwallOffset_UnavailableIsZero(t *testing.T) {
 	assert.InDelta(t, 0.0, powerwallOffset(5, false), 0.001)
 	assert.InDelta(t, 0.0, powerwallOffset(100, false), 0.001)
+}
+
+func TestB3BalanceOffset(t *testing.T) {
+	for _, tc := range []struct{ b3, pw, want float64 }{
+		{30, 90, -1000}, // B3 halfway, PW full
+		{30, 50, 0},     // level
+		{20, 70, -1000}, // 0.25 vs 0.75
+		{10, 100, -2000},
+		{50, 10, 0},    // B3 ahead: never drives B3 harder
+		{80, 90, 0},    // B3 above its window
+		{5, 5, 0},      // both below
+		{40, 95, -500}, // 0.75 vs 1.0 (PW clamped)
+	} {
+		assert.InDelta(t, tc.want, b3BalanceOffset(tc.b3, tc.pw, true), 0.001, "b3=%v pw=%v", tc.b3, tc.pw)
+	}
+	assert.InDelta(t, 0.0, b3BalanceOffset(10, 90, false), 0.001)
+}
+
+func TestCalculateDynamic_B3Balance_ReducesSupplyDischarge(t *testing.T) {
+	// B3=30%, PW=95% → PW curve 0W, balance -1000W. Supply wants 2000W → 1000W discharge.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.Battery3SOC = 30
+	input.HouseLoad = 2000
+
+	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, -1000.0, setpoint, 0.001)
+	assert.InDelta(t, -1000.0, debug.PWOffsetW, 0.001)
 }
 
 func TestCalculateDynamic_PWOffset_AddsToSupplyDischarge(t *testing.T) {

@@ -74,6 +74,14 @@ const (
 	b3DischargeLimitZeroSOC = 10.0
 	b3DischargeLimitFullSOC = 20.0
 
+	// B3 10–50% and Powerwall 10–90% are mapped onto 0–1; while B3 is behind, the Multiplus
+	// backs off b3BalanceGainW per unit of the gap. See b3BalanceOffset.
+	b3BalanceZeroSOC = 10.0
+	b3BalanceFullSOC = 50.0
+	pwBalanceZeroSOC = 10.0
+	pwBalanceFullSOC = 90.0
+	b3BalanceGainW   = 2000.0
+
 	// cclOverflowHeadroomA is the target margin below CCL (in amps) that the Multiplus
 	// maintains by discharging when solar pushes battery current above CCL - margin.
 	cclOverflowHeadroomA = 5.0
@@ -267,7 +275,7 @@ type DynamicDebugInfo struct {
 	B3ChargeMaxW       float64 // max charge W from forecast charge limit (dynamicMaxChargeW when unrestricted)
 	B3ExpectedFinalKwh float64 // projected EOD B3 energy from current SOC + forecast battery-side solar (no powerhouse charging)
 	B3DischargeMaxW    float64 // max discharge W from B3 low-SOC taper (dynamicMaxDischargeW when unrestricted)
-	PWOffsetW          float64 // signed discharge W added to intent by the Powerwall balance offset
+	PWOffsetW          float64 // signed discharge W added to intent by the Powerwall + B3 balance offsets
 	ExportCapW         float64 // max discharge W the whole-house export limit allows (dynamicMaxDischargeW when unrestricted)
 	// BusVoltage is the Multiplus reading driving VoltageCapW, the current
 	// discharge ceiling. Unlike the other fields these are reported
@@ -712,6 +720,19 @@ func powerwallOffset(powerwallSOC float64, available bool) float64 {
 	return c[len(c)-1].OffsetW
 }
 
+// b3BalanceOffset backs the Multiplus off (W, ≤0) while B3 is further through its
+// b3BalanceZeroSOC→b3BalanceFullSOC window than the Powerwall is through
+// pwBalanceZeroSOC→pwBalanceFullSOC, so the two drain together rather than B3 emptying
+// first. One-sided: it never drives B3 harder. Zero when the Powerwall SOC is unavailable.
+func b3BalanceOffset(b3SOC, powerwallSOC float64, available bool) float64 {
+	if !available {
+		return 0
+	}
+	b3Frac := clamp((b3SOC-b3BalanceZeroSOC)/(b3BalanceFullSOC-b3BalanceZeroSOC), 0, 1)
+	pwFrac := clamp((powerwallSOC-pwBalanceZeroSOC)/(pwBalanceFullSOC-pwBalanceZeroSOC), 0, 1)
+	return -b3BalanceGainW * max(0, pwFrac-b3Frac)
+}
+
 // carChargingSetpoint returns the desired Multiplus setpoint for car-charging mode
 // (negative = discharge) along with a short status string. Returns 0 setpoint if any
 // gate fails. Does not evaluate safety/tariff — those are handled downstream.
@@ -811,7 +832,8 @@ func calculateDynamicSetpoint(
 	// Powerwall balance offset: plain addition in both directions, so the setpoint stays
 	// continuous across the supply/charge boundary. The range constraints below still bound
 	// it — notably phChargeLimit, so a negative offset can never charge B3 from the house side.
-	pwOffset := powerwallOffset(input.PowerwallSOC, input.PowerwallSOCAvailable)
+	pwOffset := powerwallOffset(input.PowerwallSOC, input.PowerwallSOCAvailable) +
+		b3BalanceOffset(input.Battery3SOC, input.PowerwallSOC, input.PowerwallSOCAvailable)
 	intent.Target -= pwOffset
 
 	tl := transferLimitConstraint(busLoad)
