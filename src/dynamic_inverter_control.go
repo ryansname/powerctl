@@ -723,7 +723,8 @@ func powerwallOffset(powerwallSOC float64, available bool) float64 {
 // b3BalanceOffset backs the Multiplus off (W, ≤0) while B3 is further through its
 // b3BalanceZeroSOC→b3BalanceFullSOC window than the Powerwall is through
 // pwBalanceZeroSOC→pwBalanceFullSOC, so the two drain together rather than B3 emptying
-// first. One-sided: it never drives B3 harder. Zero when the Powerwall SOC is unavailable.
+// first. One-sided: it never drives B3 harder, and the caller stops it at zero discharge.
+// Zero when the Powerwall SOC is unavailable.
 func b3BalanceOffset(b3SOC, powerwallSOC float64, available bool) float64 {
 	if !available {
 		return 0
@@ -832,9 +833,15 @@ func calculateDynamicSetpoint(
 	// Powerwall balance offset: plain addition in both directions, so the setpoint stays
 	// continuous across the supply/charge boundary. The range constraints below still bound
 	// it — notably phChargeLimit, so a negative offset can never charge B3 from the house side.
-	pwOffset := powerwallOffset(input.PowerwallSOC, input.PowerwallSOCAvailable) +
-		b3BalanceOffset(input.Battery3SOC, input.PowerwallSOC, input.PowerwallSOCAvailable)
+	pwOffset := powerwallOffset(input.PowerwallSOC, input.PowerwallSOCAvailable)
 	intent.Target -= pwOffset
+	// B3 balance only trims discharge: taken past 0 it would charge B3 from the B2
+	// inverters while the Powerwall carried the house.
+	if intent.Target < 0 {
+		balanced := min(0, intent.Target-b3BalanceOffset(input.Battery3SOC, input.PowerwallSOC, input.PowerwallSOCAvailable))
+		pwOffset += intent.Target - balanced
+		intent.Target = balanced
+	}
 
 	tl := transferLimitConstraint(busLoad)
 	// Whole-house sell-back cap, independent of the powerhouse cable limit above:

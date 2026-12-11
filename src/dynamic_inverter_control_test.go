@@ -875,6 +875,20 @@ func TestCalculateDynamic_B3Balance_ReducesSupplyDischarge(t *testing.T) {
 	assert.InDelta(t, -1000.0, debug.PWOffsetW, 0.001)
 }
 
+func TestCalculateDynamic_B3Balance_NeverChargesFromInverters(t *testing.T) {
+	// B3=30%, PW=95% → balance -1000W against a 300W supply gap (800W load, 500W from the
+	// B2 inverters). It stops at zero rather than charging B3 from B2 while PW2 carries the house.
+	state := makeTestDynamicState()
+	input := makeBaseDynamicInput()
+	input.Battery3SOC = 30
+	input.HouseLoad = 800
+	input.Inverter1to9Power = 500
+
+	setpoint, debug := calculateDynamicSetpoint(input, state, noVoltLimit)
+	assert.InDelta(t, 0.0, setpoint, 0.001)
+	assert.InDelta(t, -300.0, debug.PWOffsetW, 0.001)
+}
+
 func TestCalculateDynamic_PWOffset_AddsToSupplyDischarge(t *testing.T) {
 	// PW=30% → +375W. Supply wants 2000W discharge → total 2375W discharge.
 	state := makeTestDynamicState()
