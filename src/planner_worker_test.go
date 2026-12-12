@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ryansname/powerctl/src/governor"
 	"github.com/ryansname/powerctl/src/planner"
 )
 
@@ -217,24 +218,40 @@ func TestEchoPlannerCommands_EchoesEachNewCommandOnce(t *testing.T) {
 	assert.Equal(t, formatSetting(st.max), string((<-out).Payload), "clamped to the setting's range")
 }
 
-func TestDayAfterShortfall_CountsTheMorningOfASunnyDay(t *testing.T) {
-	end := time.Date(2026, 12, 16, 6, 0, 0, 0, time.Local)
-	var h []planner.PlanSlot
+func TestStorageNeed_CountsTheMorningOfASunnyDay(t *testing.T) {
+	start := time.Date(2026, 12, 16, 6, 0, 0, 0, time.Local)
+	var slots []planner.Slot
 	for i := range 144 {
-		start := end.Add(time.Duration(i-144) * plannerSlot)
-		x := planner.PlanSlot{Start: start}
-		x.BaseLoadW = 1000
-		if hour := start.Hour(); hour >= 9 && hour < 17 {
+		x := planner.Slot{BaseLoadW: 1000}
+		if hour := start.Add(time.Duration(i) * plannerSlot).Hour(); hour >= 9 && hour < 17 {
 			x.Solar2W = 6000 // 8h × 5kW surplus: the day nets far positive
 		}
-		h = append(h, x)
+		slots = append(slots, x)
 	}
 	// 06:00–09:00 runs 3kWh down before the sun covers it; the day then refills
 	// far more than the 13h of evening and night need.
-	assert.InDelta(t, 3000, dayAfterShortfall(h, end), 1e-6)
+	assert.InDelta(t, 3000, storageNeed(slots), 1e-6)
 
-	for i := range h {
-		h[i].Solar2W /= 6 // overcast: 1kW, never ahead of the load
+	for i := range slots {
+		slots[i].Solar2W /= 6 // overcast: 1kW, never ahead of the load
 	}
-	assert.InDelta(t, 16000, dayAfterShortfall(h, end), 1e-6, "the whole day but its 8 covered hours")
+	assert.InDelta(t, 16000, storageNeed(slots), 1e-6, "the whole day but its 8 covered hours")
+}
+
+func TestDayAfter_UsesSolcastDay3(t *testing.T) {
+	end := time.Date(2026, 12, 16, 6, 0, 0, 0, time.Local)
+	noon := time.Date(2026, 12, 16, 12, 0, 0, 0, time.Local)
+	day3 := governor.ForecastPeriods{
+		{PeriodStart: noon, PvEstimate: 1},
+		{PeriodStart: noon.Add(30 * time.Minute), PvEstimate: 0},
+	}
+	flat := func(time.Time) float64 { return 800 }
+	slots := dayAfter(day3, nil, end, flat)
+	require.Len(t, slots, 144)
+	assert.InDelta(t, 1000*solarMultiplier2, slots[36].Solar2W, 1e-6, "12:00")
+	assert.Zero(t, slots[0].Solar2W, "06:00")
+	assert.InDelta(t, 800, slots[0].BaseLoadW, 1e-6)
+
+	h := []planner.PlanSlot{{Start: end.Add(-time.Hour), Slot: planner.Slot{BaseLoadW: 123}}}
+	assert.Equal(t, []planner.Slot{h[0].Slot}, dayAfter(nil, h, end, flat), "no day 3: the last 24h stand in")
 }

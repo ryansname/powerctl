@@ -30,6 +30,7 @@ const (
 	topicCarChargerPower  = "homeassistant/sensor/plb942_charger_power/state" // kW, converted
 	topicMinerLoad        = "homeassistant/sensor/miner1_cur_load/state"
 	topicSolcastTomorrow  = "homeassistant/sensor/solcast_pv_forecast_forecast_tomorrow/detailedForecast"
+	topicSolcastDay3      = "homeassistant/sensor/solcast_pv_forecast_forecast_day_3/detailedForecast"
 	topicBattery3SOC      = "homeassistant/sensor/battery_3_state_of_charge/state"
 	topicGridStatus       = "homeassistant/binary_sensor/home_sweet_home_grid_status_2/state"
 	topicCarBatterySOC    = "homeassistant/sensor/plb942_battery/state"
@@ -179,7 +180,7 @@ func echoPlannerCommands(d DisplayData, last map[string]float64, sender *MQTTSen
 func PlannerTopics() []string {
 	topics := []string{
 		topicCarChargeLimit, topicCarPluggedIn, topicCarChargerPower, topicMinerLoad,
-		topicSolcastTomorrow, topicBattery3SOC, topicGridStatus, topicCarBatterySOC,
+		topicSolcastTomorrow, topicSolcastDay3, topicBattery3SOC, topicGridStatus, topicCarBatterySOC,
 		topicHouseLoadPower2, TopicSolcastDetailedForecast, TopicBattery2Energy,
 		PowerwallSOCTopic, TopicMinerWorkmode, TopicExpectingPowerCutsState,
 	}
@@ -200,6 +201,7 @@ type plannerSnapshot struct {
 	expectingCuts    bool
 	miner            planner.Miner
 	today, tomorrow  governor.ForecastPeriods
+	day3             governor.ForecastPeriods // the day after the horizon
 	houseW, minerW   float64
 	carW             float64
 	b3CapacityWh     float64
@@ -235,6 +237,7 @@ func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerS
 	}
 	s.today = forecastOrEmpty(d, TopicSolcastDetailedForecast)
 	s.tomorrow = forecastOrEmpty(d, topicSolcastTomorrow)
+	s.day3 = forecastOrEmpty(d, topicSolcastDay3)
 	return s
 }
 
@@ -269,7 +272,8 @@ type plannerProblem struct {
 }
 
 // buildPlannerProblem turns a snapshot into a horizon from now to 06:00 the day
-// after tomorrow (the end of Solcast's forecast, plus the night after it).
+// after tomorrow (today and tomorrow's forecast, plus the night after). Solcast's
+// day 3 only values what the plan leaves stored at the end.
 func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plannerProblem {
 	hours := plannerSlot.Hours()
 	p := planner.DefaultParams(hours)
@@ -350,7 +354,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			Unserved:            plannerUnservedNZDkWh,
 			StorageTomorrow:     set["storage_needed"],
 			StorageBeyond:       set["storage_surplus"],
-			TomorrowShortfallWh: dayAfterShortfall(h, end),
+			TomorrowShortfallWh: storageNeed(dayAfter(s.day3, h, end, historical)),
 			MinerTransition:     set["miner_transition"],
 			MinerHurdle:         set["miner_hurdle"],
 			HoldMargin:          set["hold_margin"],
@@ -365,17 +369,48 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	}
 }
 
-// dayAfterShortfall estimates how much stored energy the day after the horizon
-// needs at its start: the deepest the running balance of solar less load gets,
-// so the least that never runs dry. A sunny day still needs its morning, and its
-// night if the day can't refill it; netting the whole day would call that 0.
-// Solcast doesn't reach that far, so the last 24h of the horizon stand in for it.
-func dayAfterShortfall(h []planner.PlanSlot, end time.Time) float64 {
-	var balance, deepest float64
-	for _, x := range h {
-		if x.Start.Before(end.Add(-24 * time.Hour)) {
-			continue
+// dayAfter builds the 24h after the horizon ends (06:00 on Solcast's day 3) as
+// slots of solar and base load, to judge what the plan should leave stored.
+// Solar 5 counts through B2's inverters. Without a day-3 forecast, the last 24h
+// of the horizon stand in for it.
+func dayAfter(
+	day3 governor.ForecastPeriods,
+	h []planner.PlanSlot,
+	end time.Time,
+	load func(time.Time) float64,
+) []planner.Slot {
+	n := int(24 * time.Hour / plannerSlot)
+	out := make([]planner.Slot, 0, n)
+	if len(day3) == 0 {
+		for _, x := range h {
+			if !x.Start.Before(end.Add(-24 * time.Hour)) {
+				out = append(out, x.Slot)
+			}
 		}
+		return out
+	}
+	b2Eff := planner.DefaultB2Params(plannerSlot.Hours(), 0).Eff
+	for i := range n {
+		t := end.Add(time.Duration(i) * plannerSlot)
+		siteW := day3.GetCurrentGeneration(t) * 1000
+		out = append(out, planner.Slot{
+			Solar1W:   siteW * solarMultiplier1,
+			Solar2W:   siteW * solarMultiplier2,
+			Solar34W:  siteW * solarMultiplier34,
+			B2W:       siteW * solarMultiplier5 * b2Eff,
+			BaseLoadW: load(t),
+		})
+	}
+	return out
+}
+
+// storageNeed is how much stored energy those slots need at their start: the
+// deepest the running balance of solar less load gets, so the least that never
+// runs dry. A sunny day still needs its morning, and its night if the day can't
+// refill it; netting the whole day would call that 0.
+func storageNeed(slots []planner.Slot) float64 {
+	var balance, deepest float64
+	for _, x := range slots {
 		balance += (x.Solar1W + x.Solar2W + x.Solar34W + x.B2W - x.BaseLoadW) * plannerSlot.Hours()
 		deepest = min(deepest, balance)
 	}

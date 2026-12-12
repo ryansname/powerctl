@@ -193,7 +193,9 @@ tomorrow).
   horizon needs from storage, × a lower value beyond it (between car and sell).
   That need is the deepest the running solar − load balance gets from 06:00
   (the morning until solar catches up, plus the night if the day can't refill
-  it); a whole-day net called a sunny day 0 and left the setting inert.
+  it); a whole-day net called a sunny day 0 and left the setting inert. That
+  day's solar is Solcast's day 3, with the same multipliers and load profile
+  (the last 24h of the horizon stand in if day 3 is missing).
 - Output: mode per slot, projected SOC curves, slot 0's choice against Idle
   broken down by term, and the next miner decision against the best other miner
   mode, each rolled to the end of the plan and summed by term. With ~17 options a

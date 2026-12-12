@@ -356,6 +356,7 @@ var preSeededTopics = []SensorMessage{
 	{Topic: topicCarChargerPower, Value: "0"},
 	{Topic: topicMinerLoad, Value: "0"},
 	{Topic: topicSolcastTomorrow, Value: "[]"},
+	{Topic: topicSolcastDay3, Value: "[]"},
 	{Topic: TopicSnapmakerPrintState, Value: hvacModeUnknown},
 	{Topic: TopicSnapmakerSnapshotURL, Value: ""},
 }
