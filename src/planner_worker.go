@@ -70,8 +70,8 @@ type plannerSetting struct {
 // PW2 wear and miner changes, minus the value of energy still stored when the
 // plan ends. Most settings are the prices in that sum; the margins only break
 // near-ties. Starting values keep the stated priorities: stored energy that's
-// needed (0.40) > car (0.30) > selling (0.14–0.24) > mining (half the export
-// price).
+// needed (0.40) > car (0.30) > selling (0.14–0.24) > mining (0.07, half the
+// base export price).
 var plannerSettings = []plannerSetting{
 	{"car_value", "Car Charging Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30,
 		"What a kWh into the car is worth while it is below its charge limit. Above the export price, surplus goes to the car before being sold."},
@@ -83,8 +83,8 @@ var plannerSettings = []plannerSetting{
 		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
 	{"pw2_high_penalty", "PW2 Above 95% Cost", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02,
 		"Cost per kWh held above 95% per hour, to keep room in the Powerwall for absorbing surplus if the grid drops."},
-	{"mining_export_multiplier", "Mining Value Times Export Price", "x", "mdi:bitcoin", 0, 2, 0.05, 0.5,
-		"What a kWh into the miner is worth, as a multiple of the export price at the time: 0.5 is half the export price. Below 1, the miner only runs on energy that can't be sold."},
+	{"mining_value", "Mining Value", unitNZDPerKWh, "mdi:bitcoin", 0, 1, 0.01, 0.07,
+		"What a kWh into the miner earns; it follows BTC/NZD, so update it as that moves. Below the export price the miner only runs on energy that can't be sold."},
 	{"miner_transition", "Miner Change Cost", unitNZD, "mdi:thermometer-alert", 0, 5, 0.1, 0.5,
 		"Charged each time the miner changes mode, for thermal cycling: the full amount for Off to Standard, less for smaller steps."},
 	{"miner_hurdle", "Miner Start Margin", unitNZD, "mdi:pickaxe", 0, 5, 0.1, 0.5,
@@ -107,7 +107,9 @@ var plannerSettings = []plannerSetting{
 
 // retiredPlannerSettings are setting keys since renamed; their HA entities are
 // deleted on announce.
-var retiredPlannerSettings = []string{"storage_tomorrow", "storage_beyond", "mining_fraction", "load_pessimism"}
+var retiredPlannerSettings = []string{
+	"storage_tomorrow", "storage_beyond", "mining_fraction", "mining_export_multiplier", "load_pessimism",
+}
 
 func (s plannerSetting) id() string           { return plannerSettingPrefix + s.key }
 func (s plannerSetting) stateTopic() string   { return "homeassistant/number/" + s.id() + "/state" }
@@ -257,7 +259,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			},
 			ImportPrice:   ImportPrice(t),
 			ExportPrice:   ExportPrice(t),
-			MiningPrice:   ExportPrice(t) * set["mining_export_multiplier"],
+			MiningPrice:   set["mining_value"],
 			MinerDecision: lt.Minute() == 0 && (lt.Hour() == morning || lt.Hour() == evening),
 		}
 		b2Slots[i] = planner.B2Slot{Start: t, Solar5W: siteKW * 1000 * solarMultiplier5, Solar1W: h[i].Solar1W}

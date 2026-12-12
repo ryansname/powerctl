@@ -221,7 +221,7 @@ Each number carries this description as a `description` attribute.
 | Stored Energy Value Surplus | $/kWh | Worth of stored energy beyond that shortfall |
 | PW2 Wear Cost | $/kWh | Per kWh in or out of PW2; makes B3 go first |
 | PW2 Above 95% Cost | $/kWh·h | Keeps PW2 room to absorb surplus if the grid drops |
-| Mining Value Times Export Price | × | Mining worth as a multiple of the export price then (0.5 = half) |
+| Mining Value | $/kWh | What a kWh into the miner earns; follows BTC/NZD |
 | Miner Change Cost | $ | Per miner mode change, pro rata by watts |
 | Miner Start Margin | $ | Miner runs at a decision point only if it wins by this |
 | Plan Hold Margin | $ | Previous choice kept unless beaten by this |

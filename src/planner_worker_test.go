@@ -96,7 +96,7 @@ func TestBuildPlannerProblem_PricesAndMinerDecisions(t *testing.T) {
 
 	first := pr.horizon[0]
 	assert.InDelta(t, importPeakNZD, first.ImportPrice, 1e-9)
-	assert.InDelta(t, exportPeakNZD/2, first.MiningPrice, 1e-9)
+	assert.InDelta(t, 0.07, first.MiningPrice, 1e-9)
 	var decisions []string
 	for _, x := range pr.horizon {
 		if x.MinerDecision {
