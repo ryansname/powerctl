@@ -68,7 +68,7 @@ func TestSolve_GridDownKeepsTheHouseLit(t *testing.T) {
 	h := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW = 1500; x.GridDown = true })
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWFloorWh}
 	w := testWeights()
-	w.StorageTomorrow, w.TomorrowShortfallWh = 0.30, 50000 // energy is precious, yet the lights win
+	w.StorageValue = 0.30 // energy is precious, yet the lights win
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
 
 	for _, st := range plan.Steps {
@@ -180,7 +180,7 @@ func TestSolve_CatchesCloudBreaksWhenStorageIsShort(t *testing.T) {
 	// Overcast: B3 carries the house, and tomorrow needs every kWh it can get.
 	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar1W, x.BaseLoadW = 300, 1200 })
 	w := testWeights()
-	w.StorageTomorrow, w.TomorrowShortfallWh = 0.40, 60000
+	w.StorageValue = 0.40
 	low := State{B3Wh: p.B3FloorWh + 6000, PWWh: p.PWCapacityWh / 2}
 	plan := Solve(p, w, DefaultGrid, h, low, MinerOff, nil)
 	a := plan.Steps[0].Action
@@ -210,7 +210,7 @@ func TestSolve_SoaksSolar1IntoB3RatherThanThrottle(t *testing.T) {
 	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar1W, x.Solar2W, x.BaseLoadW = 3000, 4000, 500 })
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh}
 	w := testWeights()
-	w.StorageBeyond = 0.12 // stored energy is worth less than selling it, but more than throwing it away
+	w.StorageValue = 0.12 // stored energy is worth less than selling it, but more than throwing it away
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
 
 	for _, st := range plan.Steps {
@@ -219,11 +219,11 @@ func TestSolve_SoaksSolar1IntoB3RatherThanThrottle(t *testing.T) {
 	}
 }
 
-// A full 48h horizon with the car plugged in: the worst case the replanning
-// interval has to cover.
-func BenchmarkSolve48h(b *testing.B) {
+// The longest horizon (just after midnight to 06:00 three days on) with the car
+// plugged in: the worst case the replanning interval has to cover.
+func BenchmarkSolve78h(b *testing.B) {
 	p := DefaultParams(tenMin)
-	h := horizon(288, func(i int, x *PlanSlot) {
+	h := horizon(468, func(i int, x *PlanSlot) {
 		hour := x.Start.Hour()
 		x.BaseLoadW = 1000
 		if hour >= 7 && hour < 19 {

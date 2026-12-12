@@ -82,10 +82,6 @@ type plannerSetting struct {
 var plannerSettings = []plannerSetting{
 	{"car_value", "Car Charging Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30,
 		"What a kWh into the car is worth while it is below its charge limit. Above the export price, surplus goes to the car before being sold."},
-	{"storage_needed", "Stored Energy Value Needed", unitNZDPerKWh, "mdi:battery-clock", 0, 1, 0.01, 0.40,
-		"What a kWh left in B3 and PW2 when the plan ends (06:00 the day after tomorrow) is worth, up to what that next day needs from storage: its morning until the solar catches up, and its night if its solar can't refill it (storage_needed_kwh on the plan). Higher keeps more in reserve."},
-	{"storage_surplus", "Stored Energy Value Surplus", unitNZDPerKWh, "mdi:battery-plus", 0, 1, 0.01, 0.20,
-		"What each kWh left stored at the end of the plan is worth beyond that expected shortfall. Below an export price, the planner would rather sell it."},
 	{"pw2_wear", "PW2 Wear Cost", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05,
 		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
 	{"pw2_high_penalty", "PW2 Above 95% Cost", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02,
@@ -118,6 +114,7 @@ var plannerSettings = []plannerSetting{
 // deleted on announce.
 var retiredPlannerSettings = []string{
 	"storage_tomorrow", "storage_beyond", "mining_fraction", "mining_export_multiplier", "load_pessimism",
+	"storage_needed", "storage_surplus", // the horizon now runs far enough that the end value doesn't steer it
 }
 
 func (s plannerSetting) id() string { return plannerSettingPrefix + s.key }
@@ -201,7 +198,7 @@ type plannerSnapshot struct {
 	expectingCuts    bool
 	miner            planner.Miner
 	today, tomorrow  governor.ForecastPeriods
-	day3             governor.ForecastPeriods // the day after the horizon
+	day3             governor.ForecastPeriods
 	houseW, minerW   float64
 	carW             float64
 	b3CapacityWh     float64
@@ -271,9 +268,11 @@ type plannerProblem struct {
 	miner   planner.Miner
 }
 
-// buildPlannerProblem turns a snapshot into a horizon from now to 06:00 the day
-// after tomorrow (today and tomorrow's forecast, plus the night after). Solcast's
-// day 3 only values what the plan leaves stored at the end.
+// buildPlannerProblem turns a snapshot into a horizon from now to 06:00 three
+// days on: Solcast's today, tomorrow and day 3, plus day 3's night. Ending after
+// a whole forecast night means what's left stored at the end no longer steers the
+// first slot (tested: valuing it at $0 or $0.40 changed nothing, where ending a
+// day earlier it moved the next 12h by 8kWh), so it is simply valued at export.
 func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plannerProblem {
 	hours := plannerSlot.Hours()
 	p := planner.DefaultParams(hours)
@@ -283,10 +282,10 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 
 	start := now.Truncate(plannerSlot)
 	y, m, d := now.Local().Date()
-	end := time.Date(y, m, d+2, 6, 0, 0, 0, time.Local)
+	end := time.Date(y, m, d+3, 6, 0, 0, 0, time.Local)
 	n := int(end.Sub(start) / plannerSlot)
 
-	periods := append(append(governor.ForecastPeriods{}, s.today...), s.tomorrow...)
+	periods := append(append(append(governor.ForecastPeriods{}, s.today...), s.tomorrow...), s.day3...)
 	outageUntil := time.Time{}
 	if !s.gridUp || s.expectingCuts {
 		outageUntil = now.Add(time.Duration(set["outage_hours"] * float64(time.Hour)))
@@ -352,9 +351,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			PWHighPen:           set["pw2_high_penalty"],
 			PWHighFrac:          plannerPWHighFrac,
 			Unserved:            plannerUnservedNZDkWh,
-			StorageTomorrow:     set["storage_needed"],
-			StorageBeyond:       set["storage_surplus"],
-			TomorrowShortfallWh: storageNeed(dayAfter(s.day3, h, end, historical)),
+			StorageValue:        exportBaseNZD, // what's left at the end could at least be sold
 			MinerTransition:     set["miner_transition"],
 			MinerHurdle:         set["miner_hurdle"],
 			HoldMargin:          set["hold_margin"],
@@ -367,54 +364,6 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 		},
 		miner: s.miner,
 	}
-}
-
-// dayAfter builds the 24h after the horizon ends (06:00 on Solcast's day 3) as
-// slots of solar and base load, to judge what the plan should leave stored.
-// Solar 5 counts through B2's inverters. Without a day-3 forecast, the last 24h
-// of the horizon stand in for it.
-func dayAfter(
-	day3 governor.ForecastPeriods,
-	h []planner.PlanSlot,
-	end time.Time,
-	load func(time.Time) float64,
-) []planner.Slot {
-	n := int(24 * time.Hour / plannerSlot)
-	out := make([]planner.Slot, 0, n)
-	if len(day3) == 0 {
-		for _, x := range h {
-			if !x.Start.Before(end.Add(-24 * time.Hour)) {
-				out = append(out, x.Slot)
-			}
-		}
-		return out
-	}
-	b2Eff := planner.DefaultB2Params(plannerSlot.Hours(), 0).Eff
-	for i := range n {
-		t := end.Add(time.Duration(i) * plannerSlot)
-		siteW := day3.GetCurrentGeneration(t) * 1000
-		out = append(out, planner.Slot{
-			Solar1W:   siteW * solarMultiplier1,
-			Solar2W:   siteW * solarMultiplier2,
-			Solar34W:  siteW * solarMultiplier34,
-			B2W:       siteW * solarMultiplier5 * b2Eff,
-			BaseLoadW: load(t),
-		})
-	}
-	return out
-}
-
-// storageNeed is how much stored energy those slots need at their start: the
-// deepest the running balance of solar less load gets, so the least that never
-// runs dry. A sunny day still needs its morning, and its night if the day can't
-// refill it; netting the whole day would call that 0.
-func storageNeed(slots []planner.Slot) float64 {
-	var balance, deepest float64
-	for _, x := range slots {
-		balance += (x.Solar1W + x.Solar2W + x.Solar34W + x.B2W - x.BaseLoadW) * plannerSlot.Hours()
-		deepest = min(deepest, balance)
-	}
-	return -deepest
 }
 
 // replanTrigger decides when to plan: on the fixed cadence, and as soon as the
@@ -656,8 +605,6 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 		"export_kwh":    math.Round(exp) / 1000,
 		"cost_nzd":      math.Round(cost*100) / 100,
 		"car_short_kwh": math.Round(problem.state.CarShortWh/100) / 10,
-		// what Stored Energy Value Needed applies to; Surplus applies beyond it
-		"storage_needed_kwh": math.Round(problem.weights.TomorrowShortfallWh/100) / 10,
 		"solve_ms":      took.Milliseconds(),
 	})
 	sender.Send(MQTTMessage{Topic: TopicPlannerAttributes, Payload: attrs, QoS: 0})

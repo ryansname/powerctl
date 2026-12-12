@@ -16,12 +16,10 @@ type Weights struct {
 	PWHighFrac float64
 	Unserved   float64 // $/kWh of load that goes dark; dwarfs everything else
 
-	// Stored energy left at the end of the horizon (B3 and PW2 above their
-	// floors) is worth StorageTomorrow per kWh up to TomorrowShortfallWh, and
-	// StorageBeyond after that.
-	StorageTomorrow     float64
-	StorageBeyond       float64
-	TomorrowShortfallWh float64
+	// StorageValue is what each kWh left stored at the end of the horizon (B3
+	// and PW2 above their floors) is worth. End the horizon far enough out and
+	// it stops mattering to the first slot.
+	StorageValue float64
 
 	MinerTransition float64 // $ per full Off↔Standard swing, pro rata by watts
 	MinerHurdle     float64 // $ the miner must win by at a decision point
@@ -272,8 +270,7 @@ func (s *solver) slotCost(x PlanSlot, st State, f Flows) Breakdown {
 // terminal is the value of the energy left stored at the end of the horizon.
 func (s *solver) terminal(st State) float64 {
 	stored := (max(0, st.B3Wh-s.p.B3FloorWh) + max(0, st.PWWh-s.p.PWFloorWh)) / 1000
-	short := s.w.TomorrowShortfallWh / 1000
-	return min(stored, short)*s.w.StorageTomorrow + max(0, stored-short)*s.w.StorageBeyond
+	return stored * s.w.StorageValue
 }
 
 // lookup interpolates v[t] at st, multilinear across B3, PW2 and the car.

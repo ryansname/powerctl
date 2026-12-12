@@ -13,7 +13,7 @@ state     ─┘        │                             ▲
                     └─► plan + cost breakdown ─► HA      safeties, explicit priority order
 ```
 
-The planner picks a mode for "now" from a 48h plan. The fast layer turns the
+The planner picks a mode for "now" from a plan to 06:00 three days on. The fast layer turns the
 mode into a setpoint each reading and clamps it. The planner never sees volts,
 hertz or amps; the fast layer never sees forecasts or prices.
 
@@ -168,8 +168,8 @@ planner decisions, so it is an input, not a state dimension.
 
 ## 6. Planner (`src/planner/plan.go`)
 
-Backward DP over 288 × 10-min slots (48h, or to the solar start after
-tomorrow).
+Backward DP over 10-min slots from now to 06:00 three days on (54–78h,
+Solcast's today, tomorrow and day 3 plus day 3's night).
 
 - Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car (~8) × miner mode (3)
   ≈ 57k states; linear interpolation of the value function between SOC grid
@@ -189,13 +189,12 @@ tomorrow).
   + miner_transition_cost`.
   Floors are infeasible; unserved load costs far more than anything else. The
   current miner mode is read from live state.
-- Terminal value: stored kWh × storage value up to what the day after the
-  horizon needs from storage, × a lower value beyond it (between car and sell).
-  That need is the deepest the running solar − load balance gets from 06:00
-  (the morning until solar catches up, plus the night if the day can't refill
-  it); a whole-day net called a sunny day 0 and left the setting inert. That
-  day's solar is Solcast's day 3, with the same multipliers and load profile
-  (the last 24h of the horizon stand in if day 3 is missing).
+- Terminal value: stored kWh × the base export price. The horizon ends at 06:00
+  three days on, after Solcast's last forecast day and its night, which is far
+  enough that this value no longer steers the first slot: valuing it at $0 or
+  $0.40 left every decision unchanged, where ending a day earlier it moved the
+  next 12h by 8kWh when tomorrow was overcast. Each extra day would only move
+  the question of where to end; a whole forecast night is the known point.
 - Output: mode per slot, projected SOC curves, slot 0's choice against Idle
   broken down by term, and the next miner decision against the best other miner
   mode, each rolled to the end of the plan and summed by term. With ~17 options a
@@ -205,7 +204,7 @@ tomorrow).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
   choosing each slot afresh rather than snapping to grid points. The worst case
-  (48h, car plugged in) takes ~4.1s on an M1. B3 is gridded at 500 Wh: at
+  (78h, car plugged in) takes ~6.8s on an M1. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
   jumps over 1.5 kW for the same cost). Finer than 500 Wh, or PW2 below
@@ -237,8 +236,6 @@ Each number carries this description as a `description` attribute.
 | Setting | Unit | Meaning |
 |---|---|---|
 | Car Charging Value | $/kWh | Worth of a kWh into the car while below its charge limit |
-| Stored Energy Value Needed | $/kWh | Worth of energy left at the plan's end (06:00 day 3), up to day 3's expected shortfall |
-| Stored Energy Value Surplus | $/kWh | Worth of stored energy beyond that shortfall |
 | PW2 Wear Cost | $/kWh | Per kWh in or out of PW2; makes B3 go first |
 | PW2 Above 95% Cost | $/kWh·h | Keeps PW2 room to absorb surplus if the grid drops |
 | Mining Value | $/kWh | What a kWh into the miner earns; follows BTC/NZD |
