@@ -132,7 +132,7 @@ func TestPlanReason_ExplainsAgainstIdle(t *testing.T) {
 		Chosen: planner.Breakdown{Action: planner.Action{Mode: planner.Match}, Future: 0.17},
 		Idle:   planner.Breakdown{Action: planner.Action{Mode: planner.Fixed}, Import: 0.31},
 	}
-	assert.Equal(t, "Match: $0.14 better than Idle (import +0.31, later -0.17)", planReason(plan, 0.05))
+	assert.Equal(t, "Match: $0.14 better than Idle (Idle would save $0.17 later but import $0.31 more)", planReason(plan, 0.05))
 
 	plan.Chosen = plan.Idle
 	assert.Equal(t, "Idle (no better than Idle this slot)", planReason(plan, 0.05))
@@ -157,12 +157,19 @@ func TestMinerReason(t *testing.T) {
 		Chosen: planner.Breakdown{Action: planner.Action{Miner: planner.MinerStandard}, Mining: -1.50, Export: -0.40},
 		Alt:    planner.Breakdown{Action: planner.Action{Miner: planner.MinerEco}, Mining: -0.30, Export: -0.75, Future: -0.05},
 	}}
-	assert.Equal(t, "Sat 21:00 Standard: $0.80 better than Eco over the plan (mining +1.20, export -0.35, stored -0.05)",
+	assert.Equal(t, "Sat 21:00 Standard: $0.80 better than Eco over the plan (Eco would sell $0.35 more and leave $0.05 more stored but earn $1.20 less mining)",
+		minerReason(plan, 0.5))
+
+	// The screenshot case: Off over Eco at Sunday's morning decision.
+	plan.Miner.Start = time.Date(2026, 12, 13, 9, 0, 0, 0, time.Local)
+	plan.Miner.Chosen = planner.Breakdown{Action: planner.Action{Miner: planner.MinerOff}, Export: -2.00, PWHigh: 0.20}
+	plan.Miner.Alt = planner.Breakdown{Action: planner.Action{Miner: planner.MinerEco}, Export: -0.60, Mining: -0.92, PWHigh: 0.07}
+	assert.Equal(t, "Sun 09:00 Off: $0.35 better than Eco over the plan (Eco would earn $0.92 mining and save $0.13 keeping PW2 under 95% but lose $1.40 of export)",
 		minerReason(plan, 0.5))
 
 	plan.Miner.Chosen, plan.Miner.Alt = planner.Breakdown{Action: planner.Action{Miner: planner.MinerOff}},
 		planner.Breakdown{Action: planner.Action{Miner: planner.MinerEco}, Mining: -0.30}
-	assert.Equal(t, "Sat 21:00 Off: Eco would be only $0.30 better, under the $0.50 hurdle", minerReason(plan, 0.5))
+	assert.Equal(t, "Sun 09:00 Off: Eco would be only $0.30 better, under the $0.50 hurdle", minerReason(plan, 0.5))
 
 	assert.Equal(t, "No miner decision in the plan", minerReason(planner.Plan{}, 0.5))
 }

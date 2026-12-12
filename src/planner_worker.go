@@ -506,31 +506,51 @@ func actionLabel(a planner.Action) string {
 	return label
 }
 
-// costTerms lists the up to three cost terms that most separate alt from
-// chosen, as alt minus chosen: positive favours the choice.
-func costTerms(alt, chosen planner.Breakdown, future string) string {
+// whatAltWouldDo says, in money, how alt would differ from chosen over the up to
+// three terms that separate them most: what it would gain, then what it would
+// lose, e.g. "Eco would earn $0.92 mining but lose $1.40 of export".
+func whatAltWouldDo(alt, chosen planner.Breakdown, altLabel string, future [2]string) string {
 	terms := []struct {
-		name string
-		diff float64
+		diff        float64 // alt minus chosen, as a cost: negative is in alt's favour
+		gain, loses string
 	}{
-		{"import", alt.Import - chosen.Import},
-		{"export", alt.Export - chosen.Export},
-		{"car", alt.Car - chosen.Car},
-		{"mining", alt.Mining - chosen.Mining},
-		{"PW2 wear", alt.PWWear - chosen.PWWear},
-		{"PW2 >95%", alt.PWHigh - chosen.PWHigh},
-		{"unserved", alt.Unserved - chosen.Unserved},
-		{"miner change", alt.Miner - chosen.Miner},
-		{future, alt.Future - chosen.Future},
+		{alt.Import - chosen.Import, "import %s less", "import %s more"},
+		{alt.Export - chosen.Export, "sell %s more", "lose %s of export"},
+		{alt.Car - chosen.Car, "put %s more into the car", "put %s less into the car"},
+		{alt.Mining - chosen.Mining, "earn %s mining", "earn %s less mining"},
+		{alt.PWWear - chosen.PWWear, "save %s PW2 wear", "add %s PW2 wear"},
+		{alt.PWHigh - chosen.PWHigh, "save %s keeping PW2 under 95%%", "add %s holding PW2 over 95%%"},
+		{alt.Unserved - chosen.Unserved, "leave %s less load unserved", "leave %s of load unserved"},
+		{alt.Miner - chosen.Miner, "save %s of miner changes", "add %s of miner changes"},
+		{alt.Future - chosen.Future, future[0], future[1]},
 	}
 	sort.SliceStable(terms, func(i, j int) bool { return math.Abs(terms[i].diff) > math.Abs(terms[j].diff) })
-	var parts []string
+	var gains, losses []string
 	for _, t := range terms[:3] {
-		if math.Abs(t.diff) >= 0.005 {
-			parts = append(parts, fmt.Sprintf("%s %+.2f", t.name, t.diff))
+		amount := fmt.Sprintf("$%.2f", math.Abs(t.diff))
+		switch {
+		case math.Abs(t.diff) < 0.005:
+		case t.diff < 0:
+			gains = append(gains, fmt.Sprintf(t.gain, amount))
+		default:
+			losses = append(losses, fmt.Sprintf(t.loses, amount))
 		}
 	}
-	return strings.Join(parts, ", ")
+	and := func(parts []string) string {
+		if len(parts) < 2 {
+			return strings.Join(parts, "")
+		}
+		return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+	}
+	switch {
+	case len(gains) > 0 && len(losses) > 0:
+		return fmt.Sprintf("%s would %s but %s", altLabel, and(gains), and(losses))
+	case len(losses) > 0:
+		return fmt.Sprintf("%s would %s", altLabel, and(losses))
+	case len(gains) > 0:
+		return fmt.Sprintf("%s would %s", altLabel, and(gains))
+	}
+	return altLabel + " would come out the same"
 }
 
 // planReason explains what B3 is doing in the first slot, against leaving it
@@ -545,7 +565,8 @@ func planReason(p planner.Plan, margin float64) string {
 	if diff < 0.005 {
 		return actionLabel(c.Action) + " (no better than Idle this slot)"
 	}
-	return fmt.Sprintf("%s: $%.2f better than Idle (%s)", actionLabel(c.Action), diff, costTerms(idle, c, "later"))
+	return fmt.Sprintf("%s: $%.2f better than Idle (%s)", actionLabel(c.Action), diff,
+		whatAltWouldDo(idle, c, "Idle", [2]string{"save %s later", "cost %s more later"}))
 }
 
 // minerReason explains the plan's next miner decision against the best other
@@ -563,7 +584,8 @@ func minerReason(p planner.Plan, hurdle float64) string {
 			at, c.Action.Miner, alt.Action.Miner, -diff, hurdle)
 	}
 	return fmt.Sprintf("%s %s: $%.2f better than %s over the plan (%s)",
-		at, c.Action.Miner, diff, alt.Action.Miner, costTerms(alt, c, "stored"))
+		at, c.Action.Miner, diff, alt.Action.Miner,
+		whatAltWouldDo(alt, c, alt.Action.Miner.String(), [2]string{"leave %s more stored", "leave %s less stored"}))
 }
 
 func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, took time.Duration) {
