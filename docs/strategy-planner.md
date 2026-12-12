@@ -256,8 +256,12 @@ Prices come from the shared Octopus constants (`ImportPrice`, `ExportPrice`).
 - `sensor.powerctl_planner_reason`: slot 0 against Idle (or held, and what
   would have been better). `sensor.powerctl_planner_miner_reason`: the next
   miner decision against the best other mode.
-- Switch `powerctl_planner_active`: off = shadow (plan published, fast layer
-  keeps today's strategy); on = mode drives the fast layer.
+- `powerctl/planner/action`: slot 0's action as JSON (mode, set_w, absorb_w,
+  car, miner, label, planned_at) for the fast layer.
+- Switch `powerctl_planner_active` (durable, starts off): off = shadow (plan
+  published, the rules drive B3); on = a fresh plan drives B3. A plan older than
+  20 min (two missed replans) falls back to the rules, shown in the debug table
+  as "Plan stale: …". Car and miner are not actuated yet.
 
 ## 9. Order of work
 
@@ -268,7 +272,11 @@ needs none of §0):
    (§3).
 2. Simulation + validation against HA history (§4, §5).
 3. Planner + weights + publishing in shadow (§6–8).
-4. Switch over; delete the old strategy code.
+4. Split the dynamic controller: the rule-based strategy (`legacyIntent`) and the
+   plan (`planIntent`) are interchangeable strategies under one set of safeties,
+   chosen by `powerctl_planner_active`. Done for B3.
+5. Planner drives the car switch and the miner at decision points.
+6. Delete the old strategy code once the plan has run for a while.
 
 Fast-layer track, independent: clock injection, snapshot recorder, replay (§0),
 then the priority list + generic "bound by" debug (§1), behaviour-neutral.

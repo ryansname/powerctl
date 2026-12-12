@@ -599,6 +599,13 @@ func (s *MQTTSender) CreateDynamicAutoSwitch() error {
 	return s.createSwitch("powerctl_dynamic_auto", "Dynamic Auto", "mdi:robot", TopicDynamicAutoState)
 }
 
+// CreatePlannerActiveSwitch creates the powerctl_planner_active switch: on, a
+// fresh plan drives the Multiplus; off, or with a stale plan, the rule-based
+// strategy does. The safeties bind either way.
+func (s *MQTTSender) CreatePlannerActiveSwitch() error {
+	return s.createSwitch("powerctl_planner_active", "Planner Active", "mdi:strategy", TopicPlannerActiveState)
+}
+
 // CreateCarChargingSwitch creates the powerctl_car_charging switch via MQTT discovery.
 // When on, the dynamic controller pushes Multiplus discharge to its safe maximum to supply
 // the car charger from Battery 3 / solar instead of grid.

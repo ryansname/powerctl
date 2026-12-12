@@ -797,6 +797,60 @@ func intentConstraint(
 	return c, priority, carStatus
 }
 
+// strategyIntent is what a strategy asks of the Multiplus before the safeties:
+// the constraint (one non-zero Target, plus any caps the strategy itself sets)
+// and what to report about it.
+type strategyIntent struct {
+	c          DynamicModeConstraint
+	priority   string
+	carStatus  string
+	pwOffsetW  float64 // signed discharge W the PW2 + B3 balance offsets added
+	chargeCapW float64 // the strategy's own charge cap, dynamicMaxChargeW when none
+}
+
+// legacyIntent is the rule-based strategy: supply the gap or charge from surplus
+// (not on-peak), the car-charging override, the PW2 and B3 balance offsets, and
+// the forecast charge limit.
+func legacyIntent(
+	input DynamicInput,
+	state *DynamicInverterState,
+	busLoad float64,
+	now time.Time,
+) strategyIntent {
+	intent, priority, carStatus := intentConstraint(input, state, busLoad)
+
+	// Powerwall balance offset: plain addition in both directions, so the setpoint stays
+	// continuous across the supply/charge boundary. The range constraints still bound
+	// it — notably phChargeLimit, so a negative offset can never charge B3 from the house side.
+	pwOffset := powerwallOffset(input.PowerwallSOC, input.PowerwallSOCAvailable)
+	intent.Target -= pwOffset
+	// B3 balance only trims discharge: taken past 0 it would charge B3 from the B2
+	// inverters while the Powerwall carried the house.
+	if intent.Target < 0 {
+		balanced := min(0, intent.Target-b3BalanceOffset(input.Battery3SOC, input.PowerwallSOC, input.PowerwallSOCAvailable))
+		pwOffset += intent.Target - balanced
+		intent.Target = balanced
+	}
+
+	// Caps MaxCharge to whatever powerhouse charging B3 needs to reach target by
+	// solar end given the forecast.
+	socLimit := b3ForecastChargeLimit(
+		input.Battery3SOC,
+		input.Battery3CapacityWh,
+		input.ForecastRemainingWh,
+		input.SolarMultiplier,
+		input.DetailedForecast,
+		now,
+	)
+	return strategyIntent{
+		c:          intent.add(socLimit),
+		priority:   priority,
+		carStatus:  carStatus,
+		pwOffsetW:  pwOffset,
+		chargeCapW: socLimit.MaxCharge,
+	}
+}
+
 // calculateDynamicSetpoint computes the desired Multiplus setpoint from a DynamicInput.
 // volt is the voltage ceiling from stepVoltageCap, taken as an argument so the other
 // constraints can be exercised without it. Returns the clamped setpoint and debug
@@ -828,19 +882,12 @@ func calculateDynamicSetpoint(
 		frequencyCapDt(state, time.Now()),
 	)
 
-	intent, priority, carStatus := intentConstraint(input, state, busLoad)
-
-	// Powerwall balance offset: plain addition in both directions, so the setpoint stays
-	// continuous across the supply/charge boundary. The range constraints below still bound
-	// it — notably phChargeLimit, so a negative offset can never charge B3 from the house side.
-	pwOffset := powerwallOffset(input.PowerwallSOC, input.PowerwallSOCAvailable)
-	intent.Target -= pwOffset
-	// B3 balance only trims discharge: taken past 0 it would charge B3 from the B2
-	// inverters while the Powerwall carried the house.
-	if intent.Target < 0 {
-		balanced := min(0, intent.Target-b3BalanceOffset(input.Battery3SOC, input.PowerwallSOC, input.PowerwallSOCAvailable))
-		pwOffset += intent.Target - balanced
-		intent.Target = balanced
+	now := time.Now()
+	strategy := legacyIntent(input, state, busLoad, now)
+	if plan, ok := input.Plan.fresh(now); ok && input.PlannerActive {
+		strategy = planIntent(plan, input, state)
+	} else if input.PlannerActive {
+		strategy.priority = "Plan stale: " + strategy.priority
 	}
 
 	tl := transferLimitConstraint(busLoad)
@@ -851,25 +898,16 @@ func calculateDynamicSetpoint(
 	cvlOF := cvlOverflowConstraint(state.cvlVoltageEMA.Value(), input.Battery3CVL, input.Solar34Power)
 	dischargeLimit := b3SOCDischargeLimit(input.Battery3SOC)
 
-	// Compose: intent (single non-zero Target) → hard range constraints (Target=0).
-	// freq and tl narrow the allowed range; cclOF/cvlOF enforce a minimum discharge floor;
-	// socLimit caps MaxCharge to whatever powerhouse charging B3 needs to reach target by solar
-	// end given the forecast (transfer-limit MinCharge still wins via lo>hi).
+	// Compose: the strategy (single non-zero Target, plus any strategy caps) → the
+	// safeties, hard range constraints (Target=0) that bind whichever strategy runs.
+	// freq and tl narrow the allowed range; cclOF/cvlOF enforce a minimum discharge floor
+	// (transfer-limit MinCharge still wins via lo>hi).
 	// phChargeLimit prevents charging from drawing power through the cable from the house side.
-	now := time.Now()
-	socLimit := b3ForecastChargeLimit(
-		input.Battery3SOC,
-		input.Battery3CapacityWh,
-		input.ForecastRemainingWh,
-		input.SolarMultiplier,
-		input.DetailedForecast,
-		now,
-	)
 	phChargeLimit := DynamicModeConstraint{
 		MaxDischarge: dynamicMaxDischargeW,
 		MaxCharge:    max(0, input.Solar1Power+input.Inverter1to9Power),
 	}
-	setpoint := intent.add(freq).add(tl).add(exp).add(volt).add(cclOF).add(cvlOF).add(socLimit).add(dischargeLimit).add(phChargeLimit).Setpoint()
+	setpoint := strategy.c.add(freq).add(tl).add(exp).add(volt).add(cclOF).add(cvlOF).add(dischargeLimit).add(phChargeLimit).Setpoint()
 
 	// Surface a constraint in the debug output only when the setpoint is within
 	// constraintProximity of its limit — i.e. it is binding or close to binding. Constraints
@@ -897,8 +935,8 @@ func calculateDynamicSetpoint(
 		cclChargeMaxW = cclOF.MaxCharge
 	}
 	b3ChargeMaxW := dynamicMaxChargeW
-	if nearCap(socLimit.MaxCharge) {
-		b3ChargeMaxW = socLimit.MaxCharge
+	if nearCap(strategy.chargeCapW) {
+		b3ChargeMaxW = strategy.chargeCapW
 	}
 	b3DischargeMaxW := dynamicMaxDischargeW
 	if nearDischargeCap(dischargeLimit.MaxDischarge) {
@@ -916,18 +954,18 @@ func calculateDynamicSetpoint(
 	headroomActive := nearDischargeCap(tl.MaxDischarge) || tl.MinCharge > 0
 
 	return setpoint, DynamicDebugInfo{
-		Priority:        priority,
+		Priority:        strategy.priority,
 		Setpoint:        setpoint,
 		Headroom:        headroom,
 		HeadroomActive:  headroomActive,
 		Battery3SOC:     input.Battery3SOC,
-		CarCharging:     carStatus,
+		CarCharging:     strategy.carStatus,
 		CCLOverflowW:    cclOverflowW,
 		CCLChargeMaxW:   cclChargeMaxW,
 		CVLOverflowW:    cvlOverflowW,
 		B3ChargeMaxW:    b3ChargeMaxW,
 		B3DischargeMaxW: b3DischargeMaxW,
-		PWOffsetW:       pwOffset,
+		PWOffsetW:       strategy.pwOffsetW,
 		ExportCapW:      exportCapW,
 		BusVoltage:      input.MultiplusACInVoltage,
 		VoltageCapW:     volt.MaxDischarge,

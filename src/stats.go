@@ -320,6 +320,9 @@ var preSeededTopics = []SensorMessage{
 	// Primo 5.0 (Solar 2) AC power goes unavailable at night; seed 0 so it inits
 	// immediately instead of waiting out the selfPublished timeout.
 	{Topic: topicSolar2ACPower, Value: "0"},
+	// The planner's action is powerctl-published and unretained; an empty one is
+	// stale, so the dynamic controller runs the rule-based strategy until a plan lands.
+	{Topic: TopicPlannerAction, Value: "{}"},
 	// The powerctl-owned control entities (enabled/inverter/dynamic-auto/
 	// car-charging switches, PW2 discharge mode, car-charging B3 cutoff) are
 	// seeded from the TOML state file instead — see durableTopics / LoadStateSeeds.

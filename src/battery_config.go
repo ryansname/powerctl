@@ -186,6 +186,8 @@ func BuildDynamicInverterConfig(battery2, battery3 BatteryConfig) DynamicInverte
 			PowerwallSOCTopic:         "homeassistant/sensor/home_sweet_home_charge/state",
 			PowerwallSOCAvailTopic:    TopicPowerwallSOCAvailable,
 			DynamicAutoTopic:          TopicDynamicAutoState,
+			PlannerActionTopic:        TopicPlannerAction,
+			PlannerActiveTopic:        TopicPlannerActiveState,
 			MultiplusSetpointCmdTopic: TopicInverter10SetpointCmd,
 			CarChargingEnabledTopic:   TopicCarChargingEnabledState,
 			CarChargingActiveTopic:    "homeassistant/binary_sensor/plb942_charging/state",

@@ -413,9 +413,10 @@ func plannerWorker(
 	lp := loadLoadProfile(profilePath)
 
 	type result struct {
-		plan    planner.Plan
-		took    time.Duration
-		problem plannerProblem
+		plan      planner.Plan
+		took      time.Duration
+		problem   plannerProblem
+		plannedAt time.Time
 	}
 	results := make(chan result, 1)
 	running := false
@@ -450,7 +451,7 @@ func plannerWorker(
 				prev,
 			)
 			select {
-			case results <- result{plan: plan, took: time.Since(start), problem: problem}:
+			case results <- result{plan: plan, took: time.Since(start), problem: problem, plannedAt: now}:
 			case <-ctx.Done():
 			}
 		}()
@@ -477,7 +478,7 @@ func plannerWorker(
 				a := r.plan.Steps[0].Action
 				lastAction = &a
 			}
-			publishPlan(sender, r.plan, r.problem, r.took)
+			publishPlan(sender, r.plan, r.problem, r.took, r.plannedAt)
 			maybePlan(time.Now()) // a setting may have changed mid-solve
 
 		case <-ctx.Done():
@@ -572,7 +573,13 @@ func minerReason(p planner.Plan, hurdle float64) string {
 		at, c.Action.Miner, diff, alt.Action.Miner, costTerms(alt, c, "stored"))
 }
 
-func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, took time.Duration) {
+func publishPlan(
+	sender *MQTTSender,
+	p planner.Plan,
+	problem plannerProblem,
+	took time.Duration,
+	plannedAt time.Time,
+) {
 	if len(p.Steps) == 0 {
 		return
 	}
@@ -615,4 +622,6 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 	})
 	sender.Send(MQTTMessage{Topic: TopicPlannerAttributes, Payload: attrs, QoS: 0})
 	sender.Send(MQTTMessage{Topic: TopicPlannerState, Payload: state, QoS: 0})
+	action, _ := json.Marshal(newPlannerAction(p.Steps[0].Action, plannedAt))
+	sender.Send(MQTTMessage{Topic: TopicPlannerAction, Payload: action, QoS: 0})
 }

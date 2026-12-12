@@ -60,6 +60,7 @@ func announceDiscovery(s *MQTTSender, batteries []BatteryConfig) {
 	logErr("Battery 3 CCL entity", s.CreateBattery3CCLEntity())
 	logErr("Battery 3 CVL entity", s.CreateBattery3CVLEntity())
 	logErr("dynamic auto switch", s.CreateDynamicAutoSwitch())
+	logErr("planner active switch", s.CreatePlannerActiveSwitch())
 	logErr("car charging switch", s.CreateCarChargingSwitch())
 	logErr("car charging cutoff entity", s.CreateCarChargingBattery3CutoffEntity())
 	logErr("planner entities", s.CreatePlannerEntities())
