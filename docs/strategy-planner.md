@@ -1,0 +1,246 @@
+# Strategy planner — design sketch
+
+Status: sketch, nothing built. Replaces the day-scale strategy inside
+`dynamic_inverter_control.go` (intent, PW offset curve, B3 balance, forecast
+charge limit, tariff block, car gating). Second-scale safeties stay procedural.
+
+## Shape
+
+```
+forecasts ─┐
+weights   ─┼─► planner (every 10 min) ─► Mode ─► fast layer (every reading) ─► Multiplus setpoint
+state     ─┘        │                             ▲
+                    └─► plan + cost breakdown ─► HA      safeties, explicit priority order
+```
+
+The planner picks a mode for "now" from a 48h plan. The fast layer turns the
+mode into a setpoint each reading and clamps it. The planner never sees volts,
+hertz or amps; the fast layer never sees forecasts or prices.
+
+## 0. Groundwork (no behaviour change)
+
+- **Clock injection** — `time.Now()` is read inside `calculateDynamicSetpoint`,
+  `stepVoltageCap`, `updateFrequencyCap`. Add `Now time.Time` to `DynamicInput`
+  (and `BaselineInput`), set by the bridge.
+- **Snapshot recorder** — append `DynamicInput` + `BaselineInput` as JSONL to
+  `<data-dir>/snapshots/YYYY-MM-DD.jsonl`, per reading. For **fast-layer**
+  replay: exactly what the controllers saw, including the Cerbo topics HA
+  doesn't have, at second resolution. Not needed by the simulation.
+- **Replay** — `powerctl replay <files>` feeds snapshots through the controllers
+  with the recorded clock. Regression fixtures for incidents (e.g. 2026-10-17).
+- **History from HA** — the simulation is 10-min energy bookkeeping, so HA
+  history / long-term statistics (house load, solar 1–5, SOCs, car, miner) are
+  enough to validate it and build the load profile. No new recording needed.
+
+## 1. Fast layer split
+
+- **Dynamic**: keep the constraint algebra. Replace the emergent `lo>hi`
+  tie-break with an explicit ordered list (frequency > transfer > export >
+  voltage > SOC floor > CCL/CVL > house-side charge cap > intent), each named,
+  so debug reports "bound by X" generically and `nearCap` goes away.
+- Intent comes from the mode, not from `intentConstraint`. Remove PW offset,
+  B3 balance, forecast charge limit, tariff block, car gating once the planner
+  is live. CCL/CVL overflow stay (they are physics, not strategy).
+- **Baseline (B2)**: unchanged rules. Its forecast-excess/overflow/baseline
+  logic is mirrored in the simulation, not moved.
+
+## 2. Mode (planner → fast layer contract)
+
+| Mode | Fast-layer meaning |
+|---|---|
+| Charge (500–3500W in 500W steps) | charge at that rate, capped live to the surplus so PW2 never discharges and the grid never imports to feed B3 |
+| Idle | target 0 |
+| DischargeHalf | cover ½ the house gap |
+| DischargeMatch | cover the house gap (today's `houseLoadMax − generation`) |
+| DischargeMax | max discharge |
+
+Plus `CarCharge bool` and `Miner` (Off 0W / Eco ~850W / Standard ~1350W).
+
+The miner is a planner decision made only at two fixed daily decision points,
+morning and evening, 12h apart (times are HA settings), and is never touched by
+the fast layer (no cycling). Any mode may be chosen at either point; at most two
+changes a day, each held ≥12h. (Stricter variant if wanted: evening may only
+lower.) The constraint exists to limit **thermal cycling** of the hashboards, so:
+
+- Each change carries a transition cost scaled by the size of the swing
+  (Off↔Standard > Off↔Eco > Eco↔Standard), so a decision point is only used
+  when the gain outweighs the wear, and Eco is preferred over Off when merely
+  trimming overnight.
+- No micro-optimising: at a decision point the miner runs only if the best plan
+  with it running beats the best plan with it off by a clear margin (a single
+  HA "miner hurdle" weight, $); a marginal call means off.
+- **Grid down:** the miner is stopped at once and stays off until the grid is
+  back; it then waits for the next decision point rather than restarting
+  (outages can flap). This is the only miner change outside a decision point,
+  and it only ever turns it off. The planner models assumed-outage slots with
+  the miner off.
+- Each decision point is acted on at most once: the last decision is recorded
+  in `state.toml`, so a powerctl restart near a decision time can't cause a
+  second change. Stale plan / planner failure holds the current mode. The current excess-driven
+`dumpLoadEnabler` goes away. Its usual overnight role falls out of the costs
+rather than a rule: overnight surplus (e.g. B2's 510W baseline over a light
+house load) can't be sold because PW2 absorbs it first, so the alternative to
+mining is shuffling battery energy into PW2 with round-trip loss and wear. If
+the costs don't produce the overnight preference in shadow mode, tune the
+weights before adding a rule.
+
+Fallback when the plan is stale (>20 min) or the planner errors: DischargeMatch,
+car off, miner holds its current mode — roughly today's default behaviour.
+
+## 3. Forecasts
+
+- **Solar**: Solcast `detailedForecast` for today, tomorrow and day 3 (only
+  today is subscribed now). P50 only, scaled per array by
+  static multipliers in config (as `SolarMultiplier` does for B3 today) —
+  Solar 1 and 2 (house/powerhouse AC), Solar 3+4 (B3 DC), Solar 5 (B2). The
+  115% target hack goes; any caution comes from the load pessimism weight.
+- **House load**: base profile per 10-min slot × weekday/weekend, stored as
+  percentiles, from history with controlled loads (car, miner) subtracted.
+  Planner uses the percentile set by the "load pessimism" weight. Later: AC
+  term from forecast temperature if residuals show it.
+- **Findings (2026-12-12, HA history 14 Aug – 11 Dec):**
+  - `home_sweet_home_load_power_2` includes the miner (`miner1_cur_load`,
+    step ratio 1.06) and the car (`plb942_charger_power`, 0.93), so
+    base = load − miner − car. `car_charge_rate` is dead (always 0).
+  - Base load averages 26.5 kWh/day. A 28-day median (weekday/weekend) misses
+    day totals by 14% on average, overnight (17–07) 14%, evening (17–23) 18%,
+    daytime 19%; "same as yesterday" is 17–26%.
+  - It under-predicts by ~5% because base load has risen steadily, 16 → 30
+    kWh/day from Aug to Dec; the 28-day P75 covered only 62–70% of days, so the
+    pessimism setting must sit above its nominal percentile. The lounge AC
+    explains ~3 kWh/day of the rise; the other ~9 kWh/day is likely seasonal
+    (powerhouse fan ~100W in daylight, pool pump ~100W × 12h, unmetered AC
+    units). A slow seasonal drift is handled by the rolling window + pessimism;
+    add a temperature term only if hot days show up as misses.
+  - The miner averages 11–21 kWh/day, comparable to the base load.
+
+## 4. Simulation (`src/planner/sim.go`, pure, no I/O)
+
+`Step(state, action, slot) → (state', flows)` where
+
+- `state` = B3 Wh, PW2 Wh, car Wh-short-of-target (coarse)
+- `slot` = 10-min exogenous inputs: per-array solar, base load, B2 output,
+  import/export price, grid assumed up
+- `flows` = import, export, curtailed, car kWh, PW2 throughput, B3 throughput
+
+Rules per slot:
+1. B2 output from the precomputed B2 trajectory (§5).
+2. Multiplus power from the mode, limited by the 4.5kW cable
+   (Solar 1 + B2 + MP2), B3 floor 10% / capacity, conversion loss (10%).
+3. House balance: load − Solar 2 − cable power = gap.
+4. PW2 passive: covers a positive gap down to 10%; absorbs a negative gap up
+   to full (rate-limited ~5kW); remainder is import/export, export capped at
+   5.5kW, excess curtailed (miner absorbs curtailment up to its draw).
+5. Car draws its rate (16A, nominal 3840W — the voltage swings) when
+   `CarCharge` and plugged in.
+6. Grid down (per slot): no import — a shortfall PW2 can't cover is
+   *unserved* (the house goes dark); no export — surplus is curtailed.
+
+Validated by replaying recorded days with the Multiplus driven by its recorded
+power (`SIM_CSV=… go test -tags simvalidate ./src/planner/`). Efficiencies,
+standby draws, the cable loss (0.77Ω, confirmed) and a 56W unmetered site loss
+were fitted from 60 days of HA history. Over 58 days: B3 energy within
+0.2 kWh/day of its measured DC power, PW2 end-of-day SOC within 2.3pp,
+import 0.2 kWh/day and export 0.5 kWh/day off. B3 is checked on DC energy, not
+SOC: the SOC reading misbehaves around 30% and 10%. B2 can't be checked (its SOC
+is made up); the replay uses its recorded inverter output. A few days drift
+25–40pp in PW2 mid-day and recover by evening: Tesla's non-optional
+calibration, where the SOC hangs before dropping. Replanning from live SOC every
+10 minutes absorbs it, so it isn't modelled.
+
+## 5. B2 trajectory
+
+Precomputed once per replan from B2 SOC + Solar 5 forecast: day → pace to full
+by solar end; night → 510W pair; full → overflow. Uses an **effective
+capacity** parameter, not nameplate 9.5kWh (suspected bad cell). Independent of
+planner decisions, so it is an input, not a state dimension.
+
+## 6. Planner (`src/planner/plan.go`)
+
+Backward DP over 288 × 10-min slots (48h, or to the solar start after
+tomorrow).
+
+- Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car (~8) × miner mode (3)
+  ≈ 57k states; linear interpolation of the value function between SOC grid
+  points.
+- Actions: 7 charge levels + idle + 3 discharge modes = 11, × car on/off = 22;
+  the 3 miner modes are additionally offered only in the slots at the miner
+  decision points.
+- Charge levels are pruned per slot without approximation: the simulation caps
+  a level to the forecast surplus, so every level above it gives the same
+  result and only the first is evaluated. No surplus (night, or the forecast
+  says none) means no charge levels at all.
+- ≈ 57k × 22 × 288 ≈ 360M step evaluations as an upper bound — a second or two
+  in Go, much less after pruning. No
+  sliding/coarse horizon needed; add it only if profiling says so.
+- Slot cost: `import×price − export×price − car_kWh×car_value
+  − miner_kWh×mining_value + PW2_kWh×wear + max(0, PW2−95%)×penalty
+  + miner_transition_cost`.
+  Floors are infeasible; unserved load costs far more than anything else. The
+  current miner mode is read from live state.
+- Terminal value: stored kWh × storage value up to tomorrow's projected
+  shortfall, × a lower value beyond it (between car and sell).
+- Output: mode per slot, projected SOC curves, and for slot 0 the cost of the
+  chosen mode vs the runner-up, broken down by term.
+
+### Grid down
+
+The planner can't know when the grid will fail or return, so it assumes:
+- **Grid down now:** down for the next N hours (HA setting), then up. As the
+  outage runs on, each replan pushes the assumed restore out again.
+- **`powerctl_expecting_power_cuts` on:** plan as if the outage starts now, so
+  the plan keeps PW2 room and battery reserve.
+- Otherwise: up.
+Unserved load dominates the cost, so a planned outage keeps the house lit
+before anything else. The fast layer's outage behaviour (frequency limits,
+B2 generation cap) is unchanged.
+
+## 7. Weights (HA `input_number`s, powerctl-owned, durable in `state.toml`)
+
+| Weight | Unit |
+|---|---|
+| Import price night / offpeak / peak | $/kWh |
+| Export price (+ rebate window uplift) | $/kWh |
+| Car value (below target) | $/kWh |
+| Car target | kWh or % |
+| Storage value up to tomorrow's shortfall / beyond | $/kWh |
+| Mining value | $/kWh |
+| PW2 wear | $/kWh charged + discharged |
+| PW2 above-95% penalty | $/kWh·slot |
+| Load pessimism | percentile |
+| Assumed outage length | hours || Miner decision times (morning, evening) | time of day |
+| Miner hurdle (margin the miner must win by) | $ |
+| Miner transition cost (per full Off↔Standard swing; smaller swings pro rata by watts) | $ |
+
+Tariff band boundaries already exist (`CurrentTariff`, `InRebateWindow`).
+
+## 8. Publishing
+
+- `sensor.powerctl_plan_mode` (current mode) with attributes: per-slot modes,
+  projected B3/PW2/car SOC, solar and load forecast used. Graph on a dashboard.
+- `input_text` or attribute: one-line explanation for slot 0 vs runner-up.
+- Switch `powerctl_planner_active`: off = shadow (plan published, fast layer
+  keeps today's strategy); on = mode drives the fast layer.
+
+## 9. Order of work
+
+Planner track (the planner package is pure and takes `now` as an argument, so it
+needs none of §0):
+
+1. Pull HA history; build the load profile and check day/evening total error
+   (§3).
+2. Simulation + validation against HA history (§4, §5).
+3. Planner + weights + publishing in shadow (§6–8).
+4. Switch over; delete the old strategy code.
+
+Fast-layer track, independent: clock injection, snapshot recorder, replay (§0),
+then the priority list + generic "bound by" debug (§1), behaviour-neutral.
+
+## Open questions
+
+- Import/export prices per band, and the rebate value in practice.
+- Does Solcast model one site or several? Which arrays does it cover?
+- Car: plugged-in sensor, charge rate, target SOC / deadline (if any).
+- Does `house_load_power_2` include the car charger, miner, AC?
+- PW2: reserve %, max charge/discharge rate, behaviour at the export cap.
+- B2 effective capacity (needs BMS access or energy-meter estimate).
