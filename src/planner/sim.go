@@ -87,7 +87,7 @@ func DefaultParams(slotHours float64) Params {
 		B3CapacityWh:    3 * 14500,
 		B3FloorWh:       0.10 * 3 * 14500,
 		B3MaxChargeW:    3500,
-		B3MaxDischargeW: 5000,
+		B3MaxDischargeW: 3500, // rated 5kW, but in practice it tops out around 3.5kW
 		B3ChargeEff:     0.936,
 		B3DischargeEff:  0.937,
 		Solar34Eff:      0.96,
