@@ -82,7 +82,7 @@ var plannerSettings = []plannerSetting{
 	{"car_value", "Car Charging Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30,
 		"What a kWh into the car is worth while it is below its charge limit. Above the export price, surplus goes to the car before being sold."},
 	{"storage_needed", "Stored Energy Value Needed", unitNZDPerKWh, "mdi:battery-clock", 0, 1, 0.01, 0.40,
-		"What a kWh left in B3 and PW2 when the plan ends (06:00 the day after tomorrow) is worth, up to what that next day is expected to fall short of covering from its own solar. Higher keeps more in reserve."},
+		"What a kWh left in B3 and PW2 when the plan ends (06:00 the day after tomorrow) is worth, up to what that next day needs from storage: its morning until the solar catches up, and its night if its solar can't refill it (storage_needed_kwh on the plan). Higher keeps more in reserve."},
 	{"storage_surplus", "Stored Energy Value Surplus", unitNZDPerKWh, "mdi:battery-plus", 0, 1, 0.01, 0.20,
 		"What each kWh left stored at the end of the plan is worth beyond that expected shortfall. Below an export price, the planner would rather sell it."},
 	{"pw2_wear", "PW2 Wear Cost", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05,
@@ -365,19 +365,21 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	}
 }
 
-// dayAfterShortfall estimates how far the day after the horizon will fall short
-// of covering its own load from solar. Solcast doesn't reach that far, so the
-// last 24h of the horizon stand in for it.
+// dayAfterShortfall estimates how much stored energy the day after the horizon
+// needs at its start: the deepest the running balance of solar less load gets,
+// so the least that never runs dry. A sunny day still needs its morning, and its
+// night if the day can't refill it; netting the whole day would call that 0.
+// Solcast doesn't reach that far, so the last 24h of the horizon stand in for it.
 func dayAfterShortfall(h []planner.PlanSlot, end time.Time) float64 {
-	var load, solar float64
+	var balance, deepest float64
 	for _, x := range h {
 		if x.Start.Before(end.Add(-24 * time.Hour)) {
 			continue
 		}
-		load += x.BaseLoadW
-		solar += x.Solar1W + x.Solar2W + x.Solar34W + x.B2W
+		balance += (x.Solar1W + x.Solar2W + x.Solar34W + x.B2W - x.BaseLoadW) * plannerSlot.Hours()
+		deepest = min(deepest, balance)
 	}
-	return max(0, load-solar) * plannerSlot.Hours()
+	return -deepest
 }
 
 // replanTrigger decides when to plan: on the fixed cadence, and as soon as the
@@ -619,6 +621,8 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 		"export_kwh":    math.Round(exp) / 1000,
 		"cost_nzd":      math.Round(cost*100) / 100,
 		"car_short_kwh": math.Round(problem.state.CarShortWh/100) / 10,
+		// what Stored Energy Value Needed applies to; Surplus applies beyond it
+		"storage_needed_kwh": math.Round(problem.weights.TomorrowShortfallWh/100) / 10,
 		"solve_ms":      took.Milliseconds(),
 	})
 	sender.Send(MQTTMessage{Topic: TopicPlannerAttributes, Payload: attrs, QoS: 0})

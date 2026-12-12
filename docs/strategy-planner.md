@@ -189,8 +189,11 @@ tomorrow).
   + miner_transition_cost`.
   Floors are infeasible; unserved load costs far more than anything else. The
   current miner mode is read from live state.
-- Terminal value: stored kWh × storage value up to tomorrow's projected
-  shortfall, × a lower value beyond it (between car and sell).
+- Terminal value: stored kWh × storage value up to what the day after the
+  horizon needs from storage, × a lower value beyond it (between car and sell).
+  That need is the deepest the running solar − load balance gets from 06:00
+  (the morning until solar catches up, plus the night if the day can't refill
+  it); a whole-day net called a sunny day 0 and left the setting inert.
 - Output: mode per slot, projected SOC curves, slot 0's choice against Idle
   broken down by term, and the next miner decision against the best other miner
   mode, each rolled to the end of the plan and summed by term. With ~17 options a

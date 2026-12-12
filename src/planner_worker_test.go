@@ -216,3 +216,25 @@ func TestEchoPlannerCommands_EchoesEachNewCommandOnce(t *testing.T) {
 	echoPlannerCommands(data, last, sender)
 	assert.Equal(t, formatSetting(st.max), string((<-out).Payload), "clamped to the setting's range")
 }
+
+func TestDayAfterShortfall_CountsTheMorningOfASunnyDay(t *testing.T) {
+	end := time.Date(2026, 12, 16, 6, 0, 0, 0, time.Local)
+	var h []planner.PlanSlot
+	for i := range 144 {
+		start := end.Add(time.Duration(i-144) * plannerSlot)
+		x := planner.PlanSlot{Start: start}
+		x.BaseLoadW = 1000
+		if hour := start.Hour(); hour >= 9 && hour < 17 {
+			x.Solar2W = 6000 // 8h × 5kW surplus: the day nets far positive
+		}
+		h = append(h, x)
+	}
+	// 06:00–09:00 runs 3kWh down before the sun covers it; the day then refills
+	// far more than the 13h of evening and night need.
+	assert.InDelta(t, 3000, dayAfterShortfall(h, end), 1e-6)
+
+	for i := range h {
+		h[i].Solar2W /= 6 // overcast: 1kW, never ahead of the load
+	}
+	assert.InDelta(t, 16000, dayAfterShortfall(h, end), 1e-6, "the whole day but its 8 covered hours")
+}
