@@ -25,31 +25,42 @@ func half(p Params) State {
 
 func TestStep_NightMatchCoversTheGap(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
-	_, f := Step(p, half(p), Action{Mode: DischargeMatch}, Slot{B2W: 510, BaseLoadW: 1000})
+	_, f := Step(p, half(p), Action{Mode: Match}, Slot{B2W: 510, BaseLoadW: 1000})
 	assert.InDelta(t, -490, f.MP2W, 1e-9)
 	assert.Zero(t, f.ImportWh)
 	assert.Zero(t, f.PWDischargeWh)
 }
 
-func TestStep_MatchAndHalfAbsorbASurplus(t *testing.T) {
+func TestStep_HalfAndMatchAbsorbOnlyWhatTheyreAllowed(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	sun := Slot{Solar1W: 2000, B2W: 510, BaseLoadW: 1000} // a break in the cloud: 1510W spare
-	_, f := Step(p, half(p), Action{Mode: DischargeMatch}, sun)
-	assert.InDelta(t, 1510, f.MP2W, 1e-9, "Match soaks it all")
+	_, f := Step(p, half(p), Action{Mode: Match, AbsorbW: 3500}, sun)
+	assert.InDelta(t, 1510, f.MP2W, 1e-9, "soaks it all")
 	assert.Zero(t, f.PWChargeWh)
 	assert.Zero(t, f.ExportWh)
 
-	_, f = Step(p, half(p), Action{Mode: DischargeHalf}, sun)
-	assert.InDelta(t, 755, f.MP2W, 1e-9, "Half shares it with PW2")
-	assert.InDelta(t, 755*tenMin, f.PWChargeWh, 1e-9)
+	_, f = Step(p, half(p), Action{Mode: Half, AbsorbW: 1000}, sun)
+	assert.InDelta(t, 1000, f.MP2W, 1e-9, "up to its level, the rest to PW2")
+	assert.InDelta(t, 510*tenMin, f.PWChargeWh, 1e-9)
 
-	_, f = Step(p, half(p), Action{Mode: DischargeMatch}, Slot{Solar2W: 3000, BaseLoadW: 1000})
+	_, f = Step(p, half(p), Action{Mode: Match}, sun)
+	assert.Zero(t, f.MP2W, "absorbing nothing leaves the surplus to PW2")
+
+	_, f = Step(p, half(p), Action{Mode: Match, AbsorbW: 3500}, Slot{Solar2W: 3000, BaseLoadW: 1000})
 	assert.Zero(t, f.MP2W, "never pulls house-side surplus through the cable")
+}
+
+func TestStep_FixedDischargeAboveTheGapFillsPW2(t *testing.T) {
+	p := lossless(DefaultParams(tenMin))
+	_, f := Step(p, half(p), Action{Mode: Fixed, SetW: -1500}, Slot{BaseLoadW: 500})
+	assert.InDelta(t, -1500, f.MP2W, 1e-9)
+	assert.InDelta(t, 1000*tenMin, f.PWChargeWh, 1e-9)
+	assert.Zero(t, f.ExportWh)
 }
 
 func TestStep_IdleLeavesTheGapToPW2(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
-	_, f := Step(p, half(p), Action{Mode: Idle}, Slot{BaseLoadW: 1200})
+	_, f := Step(p, half(p), Action{Mode: Fixed}, Slot{BaseLoadW: 1200})
 	assert.Zero(t, f.MP2W)
 	assert.InDelta(t, 1200*tenMin, f.PWDischargeWh, 1e-9)
 }
@@ -58,14 +69,14 @@ func TestStep_PW2EmptyImports(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.PWWh = p.PWFloorWh
-	_, f := Step(p, s, Action{Mode: Idle}, Slot{BaseLoadW: 1200})
+	_, f := Step(p, s, Action{Mode: Fixed}, Slot{BaseLoadW: 1200})
 	assert.Zero(t, f.PWDischargeWh)
 	assert.InDelta(t, 1200*tenMin, f.ImportWh, 1e-9)
 }
 
 func TestStep_SurplusFillsPW2BeforeExport(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
-	_, f := Step(p, half(p), Action{Mode: Idle}, Slot{Solar2W: 3000, BaseLoadW: 1000})
+	_, f := Step(p, half(p), Action{Mode: Fixed}, Slot{Solar2W: 3000, BaseLoadW: 1000})
 	assert.InDelta(t, 2000*tenMin, f.PWChargeWh, 1e-9)
 	assert.Zero(t, f.ExportWh)
 }
@@ -74,7 +85,7 @@ func TestStep_ExportCappedThenCurtailed(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.PWWh = p.PWCapacityWh
-	_, f := Step(p, s, Action{Mode: Idle}, Slot{Solar2W: 7000, BaseLoadW: 500})
+	_, f := Step(p, s, Action{Mode: Fixed}, Slot{Solar2W: 7000, BaseLoadW: 500})
 	assert.InDelta(t, p.ExportLimitW*tenMin, f.ExportWh, 1e-9)
 	assert.InDelta(t, (6500-p.ExportLimitW)*tenMin, f.CurtailedWh, 1e-9) // 7000 solar − 500 load
 }
@@ -83,7 +94,7 @@ func TestStep_ExportCapBacksOffDischargeFirst(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.PWWh = p.PWCapacityWh
-	_, f := Step(p, s, Action{Mode: DischargeMax}, Slot{Solar2W: 5000, BaseLoadW: 500})
+	_, f := Step(p, s, Action{Mode: Fixed, SetW: -3500}, Slot{Solar2W: 5000, BaseLoadW: 500})
 	assert.InDelta(t, p.ExportLimitW*tenMin, f.ExportWh, 1e-9)
 	assert.InDelta(t, -(p.ExportLimitW - 4500), f.MP2W, 1e-9) // 5000 solar − 500 load leaves this much room
 	assert.Zero(t, f.CurtailedWh)
@@ -91,7 +102,7 @@ func TestStep_ExportCapBacksOffDischargeFirst(t *testing.T) {
 
 func TestStep_CableExcessIsAbsorbed(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
-	_, f := Step(p, half(p), Action{Mode: DischargeMax}, Slot{Solar1W: 4000, B2W: 1000, BaseLoadW: 500})
+	_, f := Step(p, half(p), Action{Mode: Fixed, SetW: -3500}, Slot{Solar1W: 4000, B2W: 1000, BaseLoadW: 500})
 	assert.InDelta(t, 500, f.MP2W, 1e-9)
 }
 
@@ -99,20 +110,20 @@ func TestStep_CableExcessCurtailedWhenB3Full(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.B3Wh = p.B3CapacityWh
-	_, f := Step(p, s, Action{Mode: Idle}, Slot{Solar1W: 4000, B2W: 1000, BaseLoadW: 500})
+	_, f := Step(p, s, Action{Mode: Fixed}, Slot{Solar1W: 4000, B2W: 1000, BaseLoadW: 500})
 	assert.Zero(t, f.MP2W)
 	assert.InDelta(t, 500*tenMin, f.CurtailedWh, 1e-9)
 }
 
 func TestStep_ChargeOnlyFromPowerhouseGeneration(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
-	_, f := Step(p, half(p), Action{Mode: Charge, ChargeW: 3500}, Slot{Solar1W: 1000, Solar2W: 4000, BaseLoadW: 500})
+	_, f := Step(p, half(p), Action{Mode: Fixed, SetW: 3500}, Slot{Solar1W: 1000, Solar2W: 4000, BaseLoadW: 500})
 	assert.InDelta(t, 1000, f.MP2W, 1e-9)
 }
 
 func TestStep_ChargeOnlyFromSurplus(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
-	_, f := Step(p, half(p), Action{Mode: Charge, ChargeW: 3500}, Slot{Solar1W: 3000, BaseLoadW: 2200})
+	_, f := Step(p, half(p), Action{Mode: Fixed, SetW: 3500}, Slot{Solar1W: 3000, BaseLoadW: 2200})
 	assert.InDelta(t, 800, f.MP2W, 1e-9)
 	assert.Zero(t, f.PWDischargeWh)
 	assert.Zero(t, f.ImportWh)
@@ -120,7 +131,7 @@ func TestStep_ChargeOnlyFromSurplus(t *testing.T) {
 
 func TestStep_ChargeAtChosenLevel(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
-	_, f := Step(p, half(p), Action{Mode: Charge, ChargeW: 1500}, Slot{Solar1W: 4000, BaseLoadW: 500})
+	_, f := Step(p, half(p), Action{Mode: Fixed, SetW: 1500}, Slot{Solar1W: 4000, BaseLoadW: 500})
 	assert.InDelta(t, 1500, f.MP2W, 1e-9)
 	assert.InDelta(t, 2000*tenMin, f.PWChargeWh, 1e-9)
 }
@@ -129,7 +140,7 @@ func TestStep_GridDownShortfallIsUnserved(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.PWWh = p.PWFloorWh
-	_, f := Step(p, s, Action{Mode: Idle}, Slot{BaseLoadW: 1200, GridDown: true})
+	_, f := Step(p, s, Action{Mode: Fixed}, Slot{BaseLoadW: 1200, GridDown: true})
 	assert.Zero(t, f.ImportWh)
 	assert.InDelta(t, 1200*tenMin, f.UnservedWh, 1e-9)
 }
@@ -138,7 +149,7 @@ func TestStep_GridDownSurplusIsCurtailed(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.PWWh = p.PWCapacityWh
-	_, f := Step(p, s, Action{Mode: DischargeMax}, Slot{Solar2W: 3000, BaseLoadW: 500, GridDown: true})
+	_, f := Step(p, s, Action{Mode: Fixed, SetW: -3500}, Slot{Solar2W: 3000, BaseLoadW: 500, GridDown: true})
 	assert.Zero(t, f.ExportWh)
 	assert.Zero(t, f.MP2W) // discharge backs off first
 	assert.InDelta(t, 2500*tenMin, f.CurtailedWh, 1e-9)
@@ -148,7 +159,7 @@ func TestStep_FullB3PushesSolarOut(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.B3Wh = p.B3CapacityWh
-	_, f := Step(p, s, Action{Mode: Idle}, Slot{Solar34W: 2000, BaseLoadW: 500})
+	_, f := Step(p, s, Action{Mode: Fixed}, Slot{Solar34W: 2000, BaseLoadW: 500})
 	assert.InDelta(t, -2000*p.B3DischargeEff, f.MP2W, 1e-9)
 	assert.Zero(t, f.CurtailedWh)
 }
@@ -157,7 +168,7 @@ func TestStep_B3AtFloorCannotDischarge(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.B3Wh = p.B3FloorWh
-	next, f := Step(p, s, Action{Mode: DischargeMax}, Slot{BaseLoadW: 1000})
+	next, f := Step(p, s, Action{Mode: Fixed, SetW: -3500}, Slot{BaseLoadW: 1000})
 	assert.Zero(t, f.MP2W)
 	assert.Equal(t, p.B3FloorWh, next.B3Wh)
 }
@@ -166,7 +177,7 @@ func TestStep_CarStopsAtTarget(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.CarShortWh = 200
-	next, f := Step(p, s, Action{Mode: Idle, Car: true}, Slot{CarPluggedIn: true})
+	next, f := Step(p, s, Action{Mode: Fixed, Car: true}, Slot{CarPluggedIn: true})
 	assert.InDelta(t, 200, f.CarWh, 1e-9)
 	assert.InDelta(t, 0, next.CarShortWh, 1e-9)
 }
@@ -175,7 +186,7 @@ func TestStep_CarNeedsPluggingIn(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.CarShortWh = 10000
-	_, f := Step(p, s, Action{Mode: Idle, Car: true}, Slot{})
+	_, f := Step(p, s, Action{Mode: Fixed, Car: true}, Slot{})
 	assert.Zero(t, f.CarWh)
 }
 
@@ -209,9 +220,11 @@ func TestStep_ConservesEnergyAndRespectsLimits(t *testing.T) {
 			CarPluggedIn: r.Intn(2) == 0,
 			GridDown:     r.Intn(4) == 0,
 		}
+		lvl := Levels[r.Intn(len(Levels))]
 		a := Action{
-			Mode:    Modes[r.Intn(len(Modes))],
-			ChargeW: ChargeLevels[r.Intn(len(ChargeLevels))],
+			Mode:    Mode(r.Intn(int(Exact))),
+			SetW:    lvl * float64(r.Intn(3)-1),
+			AbsorbW: lvl,
 			Car:     r.Intn(2) == 0,
 			Miner:   Miner(r.Intn(3)),
 		}
@@ -235,7 +248,7 @@ func TestStep_ConservesEnergyAndRespectsLimits(t *testing.T) {
 			assert.Zero(t, f.ImportWh)
 			assert.Zero(t, f.ExportWh)
 		}
-		if a.Mode == Charge && f.MP2W > 0 && f.MP2W > max(0, x.Solar1W+x.B2W-p.CableLimitW)+1e-6 {
+		if f.MP2W > 0 && f.MP2W > max(0, x.Solar1W+x.B2W-p.CableLimitW)+1e-6 {
 			assert.InDelta(t, 0, f.PWDischargeWh, 1e-6, "voluntary charge drew on PW2")
 			assert.InDelta(t, 0, f.ImportWh, 1e-6, "voluntary charge imported")
 		}

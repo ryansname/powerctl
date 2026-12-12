@@ -118,27 +118,53 @@ func TestBuildPlannerProblem_OutageAssumedWhileGridDown(t *testing.T) {
 	assert.False(t, pr.horizon[36].GridDown, "assumed back after 6h")
 }
 
-func TestPlanReason_NamesTheDecidingTerms(t *testing.T) {
-	plan := planner.Plan{
-		Chosen:   planner.Breakdown{Action: planner.Action{Mode: planner.DischargeMatch}, Import: 0, Future: 0.17},
-		RunnerUp: planner.Breakdown{Action: planner.Action{Mode: planner.Idle}, Import: 0.31},
-	}
-	assert.Equal(t, "DischargeMatch beats Idle by $0.14 (import +0.31, later -0.17)", planReason(plan, 0.05))
+func TestActionLabel(t *testing.T) {
+	assert.Equal(t, "Idle", actionLabel(planner.Action{Mode: planner.Fixed}))
+	assert.Equal(t, "Charge 2000W +car", actionLabel(planner.Action{Mode: planner.Fixed, SetW: 2000, Car: true}))
+	assert.Equal(t, "Discharge 1500W miner Eco",
+		actionLabel(planner.Action{Mode: planner.Fixed, SetW: -1500, Miner: planner.MinerEco}))
+	assert.Equal(t, "Match / charge 3500W", actionLabel(planner.Action{Mode: planner.Match, AbsorbW: 3500}))
+	assert.Equal(t, "Half", actionLabel(planner.Action{Mode: planner.Half}))
 }
 
-func TestPlanReason_SaysPlainlyWhenMarginal(t *testing.T) {
-	charge := planner.Action{Mode: planner.Charge, ChargeW: 1000, Miner: planner.MinerStandard}
-	idle := planner.Action{Mode: planner.Idle, Miner: planner.MinerStandard}
+func TestPlanReason_ExplainsAgainstIdle(t *testing.T) {
 	plan := planner.Plan{
-		Chosen:   planner.Breakdown{Action: charge, PWWear: 0.01},
-		RunnerUp: planner.Breakdown{Action: idle, Future: 0.012},
+		Chosen: planner.Breakdown{Action: planner.Action{Mode: planner.Match}, Future: 0.17},
+		Idle:   planner.Breakdown{Action: planner.Action{Mode: planner.Fixed}, Import: 0.31},
 	}
-	assert.Equal(t, "Charge 1000W miner Standard (marginal: Idle miner Standard is within $0.05)", planReason(plan, 0.05))
+	assert.Equal(t, "Match: $0.14 better than Idle (import +0.31, later -0.17)", planReason(plan, 0.05))
 
-	plan.Held = true
-	plan.Chosen, plan.RunnerUp = planner.Breakdown{Action: idle, Future: 0.03}, planner.Breakdown{Action: charge}
+	plan.Chosen = plan.Idle
+	assert.Equal(t, "Idle (no better than Idle this slot)", planReason(plan, 0.05))
+}
+
+func TestPlanReason_SaysPlainlyWhenHolding(t *testing.T) {
+	charge := planner.Action{Mode: planner.Fixed, SetW: 1000, Miner: planner.MinerStandard}
+	idle := planner.Action{Mode: planner.Fixed, Miner: planner.MinerStandard}
+	plan := planner.Plan{
+		Held:   true,
+		Chosen: planner.Breakdown{Action: idle, Future: 0.03},
+		Better: planner.Breakdown{Action: charge},
+	}
 	assert.Equal(t, "Idle miner Standard (holding: Charge 1000W miner Standard would be only $0.03 better, under the $0.05 margin)",
 		planReason(plan, 0.05))
+}
+
+func TestMinerReason(t *testing.T) {
+	at := time.Date(2026, 12, 12, 21, 0, 0, 0, time.Local)
+	plan := planner.Plan{Miner: &planner.MinerChoice{
+		Start:  at,
+		Chosen: planner.Breakdown{Action: planner.Action{Miner: planner.MinerStandard}, Mining: -1.50, Export: -0.40},
+		Alt:    planner.Breakdown{Action: planner.Action{Miner: planner.MinerEco}, Mining: -0.30, Export: -0.75, Future: -0.05},
+	}}
+	assert.Equal(t, "Sat 21:00 Standard: $0.80 better than Eco over the plan (mining +1.20, export -0.35, stored -0.05)",
+		minerReason(plan, 0.5))
+
+	plan.Miner.Chosen, plan.Miner.Alt = planner.Breakdown{Action: planner.Action{Miner: planner.MinerOff}},
+		planner.Breakdown{Action: planner.Action{Miner: planner.MinerEco}, Mining: -0.30}
+	assert.Equal(t, "Sat 21:00 Off: Eco would be only $0.30 better, under the $0.50 hurdle", minerReason(plan, 0.5))
+
+	assert.Equal(t, "No miner decision in the plan", minerReason(planner.Plan{}, 0.5))
 }
 
 func TestBuildPlannerProblem_LoadBlendsFromNowToHistory(t *testing.T) {

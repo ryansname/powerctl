@@ -47,8 +47,8 @@ func TestSolve_StoresMiddaySurplusToSellInTheEvening(t *testing.T) {
 	s0 := State{B3Wh: p.B3FloorWh + 2000, PWWh: p.PWCapacityWh}
 	plan := Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, nil)
 
-	assert.Equal(t, Charge, plan.Steps[0].Action.Mode)
-	assert.Equal(t, DischargeMax, plan.Steps[12].Action.Mode)
+	assert.Positive(t, plan.Steps[0].Flows.MP2W, "charges at midday")
+	assert.LessOrEqual(t, plan.Steps[12].Flows.MP2W, -3000.0, "sells hard in the evening")
 	assert.Positive(t, plan.Steps[12].Flows.ExportWh)
 }
 
@@ -112,6 +112,24 @@ func TestSolve_MinerNeedsAClearWin(t *testing.T) {
 	assert.NotEqual(t, MinerOff, Solve(p, w, DefaultGrid, mining(0.60), s0, MinerOff, nil).Steps[0].Action.Miner)
 }
 
+func TestSolve_ExplainsTheMinerAgainstTheNextBestMode(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(12, func(i int, x *PlanSlot) {
+		x.Solar2W, x.BaseLoadW, x.ExportPrice, x.MiningPrice = 5000, 500, 0.05, 0.60
+		x.MinerDecision = i == 3
+	})
+	s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
+	plan := Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, nil)
+
+	if assert.NotNil(t, plan.Miner) {
+		assert.Equal(t, h[3].Start, plan.Miner.Start)
+		assert.Equal(t, MinerStandard, plan.Miner.Chosen.Action.Miner)
+		assert.NotEqual(t, MinerStandard, plan.Miner.Alt.Action.Miner)
+		assert.Less(t, plan.Miner.Chosen.Total(), plan.Miner.Alt.Total())
+		assert.Less(t, plan.Miner.Chosen.Mining, plan.Miner.Alt.Mining, "mining earns more")
+	}
+}
+
 func TestSolve_MinerHoldsBetweenDecisionPoints(t *testing.T) {
 	p := DefaultParams(tenMin)
 	w := testWeights()
@@ -124,14 +142,14 @@ func TestSolve_MinerHoldsBetweenDecisionPoints(t *testing.T) {
 	}
 }
 
-func TestSolve_ExplainsAgainstADifferentMode(t *testing.T) {
+func TestSolve_ExplainsAgainstIdle(t *testing.T) {
 	p := DefaultParams(tenMin)
 	h := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW = 1000 })
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWFloorWh}
 	plan := Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, nil)
 
-	assert.NotEqual(t, plan.Chosen.Action.Mode, plan.RunnerUp.Action.Mode)
-	assert.LessOrEqual(t, plan.Chosen.Total(), plan.RunnerUp.Total())
+	assert.Equal(t, Action{Mode: Fixed}, plan.Idle.Action)
+	assert.Less(t, plan.Chosen.Total(), plan.Idle.Total(), "idle would import")
 }
 
 func TestSolve_HoldsThePreviousChoiceWhenMarginal(t *testing.T) {
@@ -141,20 +159,37 @@ func TestSolve_HoldsThePreviousChoiceWhenMarginal(t *testing.T) {
 	w := testWeights()
 	fresh := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
 
-	// Prefer the runner-up; within the margin it is kept, otherwise replaced.
-	prev := fresh.RunnerUp.Action
-	diff := fresh.RunnerUp.Total() - fresh.Chosen.Total()
+	// Prefer idling; within the margin it is kept, otherwise replaced.
+	prev := fresh.Idle.Action
+	diff := fresh.Idle.Total() - fresh.Chosen.Total()
 
 	w.HoldMargin = diff + 0.01
 	held := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
 	assert.True(t, held.Held)
 	assert.Equal(t, prev, held.Steps[0].Action)
-	assert.Equal(t, fresh.Chosen.Action, held.RunnerUp.Action)
+	assert.InDelta(t, fresh.Chosen.Total(), held.Better.Total(), 1e-9)
 
 	w.HoldMargin = diff - 0.01
 	replaced := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
 	assert.False(t, replaced.Held)
 	assert.Equal(t, fresh.Chosen.Action, replaced.Steps[0].Action)
+}
+
+func TestSolve_CatchesCloudBreaksWhenStorageIsShort(t *testing.T) {
+	p := DefaultParams(tenMin)
+	// Overcast: B3 carries the house, and tomorrow needs every kWh it can get.
+	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar1W, x.BaseLoadW = 300, 1200 })
+	w := testWeights()
+	w.StorageTomorrow, w.TomorrowShortfallWh = 0.40, 60000
+	low := State{B3Wh: p.B3FloorWh + 6000, PWWh: p.PWCapacityWh / 2}
+	plan := Solve(p, w, DefaultGrid, h, low, MinerOff, nil)
+	a := plan.Steps[0].Action
+	assert.Contains(t, []Mode{Half, Match}, a.Mode)
+	assert.Positive(t, a.AbsorbW, "a break in the cloud goes into B3")
+
+	full := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh / 2}
+	plan = Solve(p, w, DefaultGrid, h, full, MinerOff, nil)
+	assert.Zero(t, plan.Steps[0].Action.AbsorbW, "B3 has no room to absorb into")
 }
 
 func TestSolve_NeverHoldsAChoiceThatIsNoLongerAllowed(t *testing.T) {
@@ -163,7 +198,7 @@ func TestSolve_NeverHoldsAChoiceThatIsNoLongerAllowed(t *testing.T) {
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh / 2}
 	w := testWeights()
 	w.HoldMargin = 100
-	prev := Action{Mode: Idle, Car: true} // car unplugged now
+	prev := Action{Mode: Fixed, Car: true} // car unplugged now
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
 	assert.False(t, plan.Held)
 	assert.False(t, plan.Steps[0].Action.Car)
@@ -179,7 +214,6 @@ func TestSolve_SoaksSolar1IntoB3RatherThanThrottle(t *testing.T) {
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
 
 	for _, st := range plan.Steps {
-		assert.Equal(t, Charge, st.Action.Mode)
 		assert.GreaterOrEqual(t, st.Flows.MP2W, 1500.0-1e-6, "charges at least what would be throttled")
 		assert.InDelta(t, 0, st.Flows.CurtailedWh, 1e-6)
 	}

@@ -6,32 +6,32 @@ package planner
 
 import "math"
 
-// Mode is what the planner asks of the Multiplus for a slot. The fast layer
-// turns it into a setpoint each reading; here it is resolved once per slot.
+// Mode is how the planner asks the Multiplus to behave for a slot. The fast
+// layer turns it into a setpoint each reading; here it is resolved once per slot.
 type Mode int
 
 const (
-	Charge Mode = iota // at Action.ChargeW, from surplus only
-	Idle
-	DischargeHalf
-	DischargeMatch
-	DischargeMax
+	// Fixed holds Action.SetW: positive charges (from surplus only, so never at
+	// PW2's or the grid's expense), negative discharges, 0 is idle. A discharge
+	// above the house gap fills PW2, then exports.
+	Fixed Mode = iota
+	// Half and Match follow the house gap when it's short, covering half or all
+	// of it; with a surplus they charge up to Action.AbsorbW (0: leave it to PW2).
+	Half
+	Match
 	// Exact replays a recorded Multiplus power (Action.MP2W). Validation only;
 	// the planner never chooses it.
 	Exact
 )
 
 func (m Mode) String() string {
-	return [...]string{"Charge", "Idle", "DischargeHalf", "DischargeMatch", "DischargeMax", "Exact"}[m]
+	return [...]string{"Fixed", "Half", "Match", "Exact"}[m]
 }
 
-// Modes lists every Mode, for iterating in the planner.
-var Modes = []Mode{Charge, Idle, DischargeHalf, DischargeMatch, DischargeMax}
-
-// ChargeLevels are the Charge rates the planner chooses between. The fast layer
-// caps whichever is chosen to the live surplus, so a level only says how much of
-// the surplus B3 may take; the rest goes to PW2 or export.
-var ChargeLevels = []float64{500, 1000, 1500, 2000, 2500, 3000, 3500}
+// Levels are the rates the planner chooses between, for fixed charge and
+// discharge and for what Half and Match absorb from a surplus. A charge level is
+// capped to the live surplus, so it only says how much of it B3 may take.
+var Levels = []float64{500, 1000, 1500, 2000, 2500, 3000, 3500}
 
 // Miner is the miner work mode. Its draw is constant per mode.
 type Miner int
@@ -136,7 +136,8 @@ type Slot struct {
 // Action is the planner's choice for one slot.
 type Action struct {
 	Mode    Mode
-	ChargeW float64 // Charge only; one of ChargeLevels
+	SetW    float64 // Fixed only: + charge, − discharge, a Levels value or 0
+	AbsorbW float64 // Half and Match only: charge cap with a surplus, a Levels value or 0
 	MP2W    float64 // Exact only
 	Car     bool
 	Miner   Miner
@@ -184,19 +185,21 @@ func Step(p Params, s State, a Action, x Slot) (State, Flows) {
 	gap := p.cableNeeded(load-x.Solar2W) - phGen
 	var mp2 float64 // + charge, − discharge, AC
 	switch a.Mode {
-	case Charge:
-		// Surplus only: charging must never make PW2 discharge or the grid import.
-		mp2 = min(a.ChargeW, max(0, -gap))
-	case Idle:
-		mp2 = 0
-	case DischargeHalf:
-		// Two-sided: shares a surplus with PW2 as it shares a shortfall.
-		mp2 = -gap / 2
-	case DischargeMatch:
-		// Two-sided: soaks a surplus too, so PW2 and the grid stay near 0 both ways.
-		mp2 = -gap
-	case DischargeMax:
-		mp2 = -p.B3MaxDischargeW
+	case Fixed:
+		mp2 = a.SetW
+		if mp2 > 0 {
+			// Surplus only: charging must never make PW2 discharge or the grid import.
+			mp2 = min(mp2, max(0, -gap))
+		}
+	case Half, Match:
+		switch {
+		case gap <= 0:
+			mp2 = min(a.AbsorbW, -gap)
+		case a.Mode == Half:
+			mp2 = -gap / 2
+		default:
+			mp2 = -gap
+		}
 	case Exact:
 		mp2 = a.MP2W
 	}

@@ -489,9 +489,19 @@ func plannerWorker(
 
 // actionLabel is a compact human label for an action.
 func actionLabel(a planner.Action) string {
-	label := a.Mode.String()
-	if a.Mode == planner.Charge {
-		label = fmt.Sprintf("Charge %.0fW", a.ChargeW)
+	var label string
+	switch {
+	case a.Mode != planner.Fixed:
+		label = a.Mode.String()
+		if a.AbsorbW > 0 {
+			label += fmt.Sprintf(" / charge %.0fW", a.AbsorbW)
+		}
+	case a.SetW > 0:
+		label = fmt.Sprintf("Charge %.0fW", a.SetW)
+	case a.SetW < 0:
+		label = fmt.Sprintf("Discharge %.0fW", -a.SetW)
+	default:
+		label = "Idle"
 	}
 	if a.Car {
 		label += " +car"
@@ -502,41 +512,64 @@ func actionLabel(a planner.Action) string {
 	return label
 }
 
-// planReason explains the first slot's choice against the runner-up: plainly as
-// held or marginal when the two are within margin of each other, otherwise by
-// the cost terms that separate them most.
-func planReason(p planner.Plan, margin float64) string {
-	c, r := p.Chosen, p.RunnerUp
-	if p.Held {
-		return fmt.Sprintf("%s (holding: %s would be only $%.2f better, under the $%.2f margin)",
-			actionLabel(c.Action), actionLabel(r.Action), c.Total()-r.Total(), margin)
-	}
-	if r.Total()-c.Total() < margin {
-		return fmt.Sprintf("%s (marginal: %s is within $%.2f)", actionLabel(c.Action), actionLabel(r.Action), margin)
-	}
+// costTerms lists the up to three cost terms that most separate alt from
+// chosen, as alt minus chosen: positive favours the choice.
+func costTerms(alt, chosen planner.Breakdown, future string) string {
 	terms := []struct {
 		name string
-		diff float64 // runner-up minus chosen: positive favours the choice
+		diff float64
 	}{
-		{"import", r.Import - c.Import},
-		{"export", r.Export - c.Export},
-		{"car", r.Car - c.Car},
-		{"mining", r.Mining - c.Mining},
-		{"PW2 wear", r.PWWear - c.PWWear},
-		{"PW2 >95%", r.PWHigh - c.PWHigh},
-		{"unserved", r.Unserved - c.Unserved},
-		{"miner change", r.Miner - c.Miner},
-		{"later", r.Future - c.Future},
+		{"import", alt.Import - chosen.Import},
+		{"export", alt.Export - chosen.Export},
+		{"car", alt.Car - chosen.Car},
+		{"mining", alt.Mining - chosen.Mining},
+		{"PW2 wear", alt.PWWear - chosen.PWWear},
+		{"PW2 >95%", alt.PWHigh - chosen.PWHigh},
+		{"unserved", alt.Unserved - chosen.Unserved},
+		{"miner change", alt.Miner - chosen.Miner},
+		{future, alt.Future - chosen.Future},
 	}
-	sort.Slice(terms, func(i, j int) bool { return math.Abs(terms[i].diff) > math.Abs(terms[j].diff) })
+	sort.SliceStable(terms, func(i, j int) bool { return math.Abs(terms[i].diff) > math.Abs(terms[j].diff) })
 	var parts []string
 	for _, t := range terms[:3] {
 		if math.Abs(t.diff) >= 0.005 {
 			parts = append(parts, fmt.Sprintf("%s %+.2f", t.name, t.diff))
 		}
 	}
-	return fmt.Sprintf("%s beats %s by $%.2f (%s)",
-		actionLabel(c.Action), actionLabel(r.Action), r.Total()-c.Total(), strings.Join(parts, ", "))
+	return strings.Join(parts, ", ")
+}
+
+// planReason explains what B3 is doing in the first slot, against leaving it
+// idle, or plainly as held when the previous plan's choice was kept.
+func planReason(p planner.Plan, margin float64) string {
+	c, idle := p.Chosen, p.Idle
+	if p.Held {
+		return fmt.Sprintf("%s (holding: %s would be only $%.2f better, under the $%.2f margin)",
+			actionLabel(c.Action), actionLabel(p.Better.Action), c.Total()-p.Better.Total(), margin)
+	}
+	diff := idle.Total() - c.Total()
+	if diff < 0.005 {
+		return actionLabel(c.Action) + " (no better than Idle this slot)"
+	}
+	return fmt.Sprintf("%s: $%.2f better than Idle (%s)", actionLabel(c.Action), diff, costTerms(idle, c, "later"))
+}
+
+// minerReason explains the plan's next miner decision against the best other
+// mode, each summed over the rest of the plan.
+func minerReason(p planner.Plan, hurdle float64) string {
+	mc := p.Miner
+	if mc == nil {
+		return "No miner decision in the plan"
+	}
+	c, alt := mc.Chosen, mc.Alt
+	at := mc.Start.Format("Mon 15:04")
+	diff := alt.Total() - c.Total()
+	if diff < 0 {
+		return fmt.Sprintf("%s %s: %s would be only $%.2f better, under the $%.2f hurdle",
+			at, c.Action.Miner, alt.Action.Miner, -diff, hurdle)
+	}
+	return fmt.Sprintf("%s %s: $%.2f better than %s over the plan (%s)",
+		at, c.Action.Miner, diff, alt.Action.Miner, costTerms(alt, c, "stored"))
 }
 
 func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, took time.Duration) {
@@ -544,8 +577,9 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 		return
 	}
 	state, _ := json.Marshal(map[string]string{
-		"mode":   actionLabel(p.Steps[0].Action),
-		"reason": planReason(p, problem.weights.HoldMargin),
+		"mode":         actionLabel(p.Steps[0].Action),
+		"reason":       planReason(p, problem.weights.HoldMargin),
+		"miner_reason": minerReason(p, problem.weights.MinerHurdle),
 	})
 
 	n := len(p.Steps)
@@ -562,7 +596,7 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 		car[i] = kw(st.Flows.CarWh / plannerSlot.Hours())
 		imp += st.Flows.ImportWh
 		exp += st.Flows.ExportWh
-		cost += st.Cost
+		cost += st.Cost.Total()
 	}
 	attrs, _ := json.Marshal(map[string]any{
 		"start":         p.Steps[0].Start.Format(time.RFC3339),

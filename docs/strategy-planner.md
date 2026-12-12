@@ -48,11 +48,22 @@ hertz or amps; the fast layer never sees forecasts or prices.
 
 | Mode | Fast-layer meaning |
 |---|---|
-| Charge (500–3500W in 500W steps) | charge at that rate, capped live to the surplus so PW2 never discharges and the grid never imports to feed B3 |
+| Fixed charge 500–3500W (500W steps) | charge at that rate, capped live to the surplus so PW2 never discharges and the grid never imports to feed B3 |
 | Idle | target 0 |
-| DischargeHalf | cover ½ the house gap; with a surplus, absorb ½ of it |
-| DischargeMatch | cover the house gap (today's `houseLoadMax − generation`); with a surplus, absorb it all (overcast, batteries low: B3 carries the house and catches every break in the cloud) |
-| DischargeMax | max discharge |
+| Fixed discharge 500–3500W (500W steps) | hold that discharge; above the house gap it fills PW2, then exports (slow PW2 top-ups, moderate selling) |
+| Half | when short, cover ½ the house gap |
+| Match | when short, cover the house gap (today's `houseLoadMax − generation`) |
+
+Half and Match also carry a surplus side: with a surplus, charge up to 0 or
+500–3500W (0 leaves it to PW2). Overcast with the batteries low is Match /
+charge 3500W: B3 carries the house and catches every break in the cloud.
+
+A 10-min slot is short or in surplus on average, so the side it isn't on can't
+be priced from the slot itself: every option that behaves the same in the slot
+ties. After the solve, the planner settles it by pricing those options against
+the slot with the gap flipped (a 3.5kW break in the cloud, or a 1kW dip), using
+the same value function: so whether B3 or PW2 catches the break, and whether a
+fixed charge keeps going or B3 covers the dip.
 
 Plus `CarCharge bool` and `Miner` (Off 0W / Eco ~850W / Standard ~1350W).
 
@@ -84,7 +95,7 @@ mining is shuffling battery energy into PW2 with round-trip loss and wear. If
 the costs don't produce the overnight preference in shadow mode, tune the
 weights before adding a rule.
 
-Fallback when the plan is stale (>20 min) or the planner errors: DischargeMatch,
+Fallback when the plan is stale (>20 min) or the planner errors: Match,
 car off, miner holds its current mode — roughly today's default behaviour.
 
 ## 3. Forecasts
@@ -180,12 +191,16 @@ tomorrow).
   current miner mode is read from live state.
 - Terminal value: stored kWh × storage value up to tomorrow's projected
   shortfall, × a lower value beyond it (between car and sell).
-- Output: mode per slot, projected SOC curves, and for slot 0 the cost of the
-  chosen mode vs the runner-up, broken down by term.
+- Output: mode per slot, projected SOC curves, slot 0's choice against Idle
+  broken down by term, and the next miner decision against the best other miner
+  mode, each rolled to the end of the plan and summed by term. With ~17 options a
+  runner-up is a neighbouring level a few cents away and says nothing; what
+  matters is what B3 does versus nothing, and where the spare energy goes
+  (export versus mining).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
   choosing each slot afresh rather than snapping to grid points. The worst case
-  (48h, car plugged in) takes ~2.2s on an M1. B3 is gridded at 500 Wh: at
+  (48h, car plugged in) takes ~4.1s on an M1. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
   jumps over 1.5 kW for the same cost). Finer than 500 Wh, or PW2 below
@@ -238,7 +253,9 @@ Prices come from the shared Octopus constants (`ImportPrice`, `ExportPrice`).
 
 - `sensor.powerctl_plan_mode` (current mode) with attributes: per-slot modes,
   projected B3/PW2/car SOC, solar and load forecast used. Graph on a dashboard.
-- `input_text` or attribute: one-line explanation for slot 0 vs runner-up.
+- `sensor.powerctl_planner_reason`: slot 0 against Idle (or held, and what
+  would have been better). `sensor.powerctl_planner_miner_reason`: the next
+  miner decision against the best other mode.
 - Switch `powerctl_planner_active`: off = shadow (plan published, fast layer
   keeps today's strategy); on = mode drives the fast layer.
 

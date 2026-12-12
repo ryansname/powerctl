@@ -542,7 +542,10 @@ func (s *MQTTSender) CreatePlannerEntities() error {
 	if err := s.createTextSensor("powerctl_planner_mode", "Mode", "mdi:strategy", TopicPlannerState, "mode", TopicPlannerAttributes); err != nil {
 		return err
 	}
-	return s.createTextSensor("powerctl_planner_reason", "Reason", "mdi:head-question", TopicPlannerState, "reason", "")
+	if err := s.createTextSensor("powerctl_planner_reason", "Reason", "mdi:head-question", TopicPlannerState, "reason", ""); err != nil {
+		return err
+	}
+	return s.createTextSensor("powerctl_planner_miner_reason", "Miner Reason", "mdi:bitcoin", TopicPlannerState, "miner_reason", "")
 }
 
 // CreatePowerctlSwitch creates the powerctl_enabled switch via MQTT discovery
