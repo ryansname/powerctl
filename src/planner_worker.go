@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -37,6 +38,9 @@ const (
 	plannerPWHighFrac     = 0.95
 	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
 	plannerLoadNowTau     = 10 * time.Minute
+	// plannerSettingsSettle is how long settings must stay put after a change
+	// before replanning, so typing a number in doesn't plan once per keystroke.
+	plannerSettingsSettle = 3 * time.Second
 )
 
 // Per-array multipliers on the single-site Solcast forecast: the 75th percentile
@@ -169,9 +173,18 @@ type plannerSnapshot struct {
 	loadNowW         float64 // base load, 10-min average; the start of the load forecast
 }
 
+// plannerSettingsFrom reads every planner setting from DisplayData by key.
+func plannerSettingsFrom(d DisplayData) map[string]float64 {
+	out := make(map[string]float64, len(plannerSettings))
+	for _, st := range plannerSettings {
+		out[st.key] = d.GetFloat(st.stateTopic()).Current
+	}
+	return out
+}
+
 func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerSnapshot {
 	s := plannerSnapshot{
-		settings:      map[string]float64{},
+		settings:      plannerSettingsFrom(d),
 		b3SOC:         d.GetFloat(topicBattery3SOC).Current,
 		pwSOC:         d.GetFloat(PowerwallSOCTopic).Current,
 		b2Wh:          d.GetFloat(TopicBattery2Energy).Current,
@@ -186,9 +199,6 @@ func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerS
 		carW:          d.GetFloat(topicCarChargerPower).Current,
 		b3CapacityWh:  b3CapacityWh,
 		loadNowW:      loadNowW,
-	}
-	for _, st := range plannerSettings {
-		s.settings[st.key] = d.GetFloat(st.stateTopic()).Current
 	}
 	s.today = forecastOrEmpty(d, TopicSolcastDetailedForecast)
 	s.tomorrow = forecastOrEmpty(d, topicSolcastTomorrow)
@@ -337,8 +347,41 @@ func dayAfterShortfall(h []planner.PlanSlot, end time.Time) float64 {
 	return max(0, load-solar) * plannerSlot.Hours()
 }
 
+// replanTrigger decides when to plan: on the fixed cadence, and promptly once
+// the settings have changed from those the last plan used and then settled.
+type replanTrigger struct {
+	nextRun   time.Time
+	plannedOn map[string]float64 // settings the last plan used; nil before the first
+	seen      map[string]float64 // settings as last observed
+	changedAt time.Time          // when seen last changed while differing from plannedOn
+}
+
+// observe records the current settings.
+func (r *replanTrigger) observe(settings map[string]float64, now time.Time) {
+	if r.plannedOn != nil && !maps.Equal(settings, r.plannedOn) && !maps.Equal(settings, r.seen) {
+		r.changedAt = now
+	}
+	if maps.Equal(settings, r.plannedOn) {
+		r.changedAt = time.Time{} // changed back before it settled
+	}
+	r.seen = settings
+}
+
+// due reports whether a plan should start now.
+func (r *replanTrigger) due(now time.Time) bool {
+	settled := !r.changedAt.IsZero() && now.Sub(r.changedAt) >= plannerSettingsSettle
+	return !now.Before(r.nextRun) || settled
+}
+
+// planned records that a plan started now with these settings.
+func (r *replanTrigger) planned(settings map[string]float64, now time.Time) {
+	r.plannedOn, r.changedAt = settings, time.Time{}
+	r.nextRun = now.Truncate(plannerInterval).Add(plannerInterval)
+}
+
 // plannerWorker keeps the base-load profile up to date and plans on a fixed
-// cadence, solving off the main loop so a slow solve never stalls the readings.
+// cadence, and promptly when a setting changes, solving off the main loop so a
+// slow solve never stalls the readings.
 func plannerWorker(
 	ctx context.Context,
 	dataChan <-chan DisplayData,
@@ -359,7 +402,7 @@ func plannerWorker(
 	var lastAction *planner.Action // the previous plan's first-slot choice, held when marginal
 	loadNow := governor.NewEMA(plannerLoadNowTau)
 	var latest *DisplayData
-	var nextRun time.Time
+	var trigger replanTrigger
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -376,14 +419,16 @@ func plannerWorker(
 			if lp.Add(now, max(0, base)) {
 				lp.save(profilePath)
 			}
+			trigger.observe(plannerSettingsFrom(data), now)
 
 		case <-ticker.C:
 			now := time.Now()
-			if latest == nil || running || now.Before(nextRun) {
+			if latest == nil || running || !trigger.due(now) {
 				continue
 			}
-			nextRun = now.Truncate(plannerInterval).Add(plannerInterval)
-			problem := buildPlannerProblem(takePlannerSnapshot(*latest, b3CapacityWh, loadNow.Value()), lp, now)
+			snap := takePlannerSnapshot(*latest, b3CapacityWh, loadNow.Value())
+			trigger.planned(snap.settings, now)
+			problem := buildPlannerProblem(snap, lp, now)
 			prev := lastAction
 			running = true
 			go func() {

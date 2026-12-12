@@ -156,3 +156,34 @@ func TestBuildPlannerProblem_LoadBlendsFromNowToHistory(t *testing.T) {
 	pr = buildPlannerProblem(snap, newLoadProfile(), now)
 	assert.InDelta(t, 1000, pr.horizon[0].BaseLoadW, 1e-6, "0 uses history alone")
 }
+
+func TestReplanTrigger_PlansPromptlyOnceSettingsSettle(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 13, 2, 0, 0, time.Local)
+	base := map[string]float64{"car_value": 0.30}
+	var r replanTrigger
+	assert.True(t, r.due(t0), "first plan straight away")
+	r.planned(base, t0)
+	r.observe(base, t0)
+	assert.False(t, r.due(t0.Add(time.Minute)), "nothing changed: wait for 13:10")
+	assert.True(t, r.due(time.Date(2026, 12, 14, 13, 10, 0, 0, time.Local)))
+
+	// Typed in over two seconds, then left alone.
+	r.observe(map[string]float64{"car_value": 0.3}, t0.Add(10*time.Second))
+	r.observe(map[string]float64{"car_value": 0.35}, t0.Add(11*time.Second))
+	r.observe(map[string]float64{"car_value": 0.35}, t0.Add(12*time.Second))
+	assert.False(t, r.due(t0.Add(13*time.Second)), "still settling")
+	assert.True(t, r.due(t0.Add(14*time.Second)))
+
+	r.planned(map[string]float64{"car_value": 0.35}, t0.Add(14*time.Second))
+	assert.False(t, r.due(t0.Add(20*time.Second)))
+}
+
+func TestReplanTrigger_ChangedBackBeforeSettlingIsNoChange(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 13, 2, 0, 0, time.Local)
+	base := map[string]float64{"car_value": 0.30}
+	var r replanTrigger
+	r.planned(base, t0)
+	r.observe(map[string]float64{"car_value": 0.4}, t0.Add(time.Second))
+	r.observe(base, t0.Add(2*time.Second))
+	assert.False(t, r.due(t0.Add(time.Minute)))
+}
