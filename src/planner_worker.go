@@ -50,7 +50,10 @@ const (
 	solarMultiplier5  = 4.00
 )
 
-const unitNZDPerKWh = "NZD/kWh"
+const (
+	unitNZD       = "NZD"
+	unitNZDPerKWh = "NZD/kWh"
+)
 
 // plannerSetting is a planner weight or setting exposed as an HA number on the
 // Powerctl Planner device (so names omit "Planner") and persisted with the other
@@ -70,8 +73,9 @@ var plannerSettings = []plannerSetting{
 	{"pw2_wear", "PW2 Wear", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05},
 	{"pw2_high_penalty", "PW2 Above 95% Penalty", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02},
 	{"mining_fraction", "Mining Value Fraction Of Export", "x", "mdi:bitcoin", 0, 2, 0.05, 0.5},
-	{"miner_transition", "Miner Transition Cost", "NZD", "mdi:thermometer-alert", 0, 5, 0.1, 0.5},
-	{"miner_hurdle", "Miner Hurdle", "NZD", "mdi:pickaxe", 0, 5, 0.1, 0.5},
+	{"miner_transition", "Miner Transition Cost", unitNZD, "mdi:thermometer-alert", 0, 5, 0.1, 0.5},
+	{"miner_hurdle", "Miner Hurdle", unitNZD, "mdi:pickaxe", 0, 5, 0.1, 0.5},
+	{"hold_margin", "Hold Margin", unitNZD, "mdi:pin", 0, 1, 0.01, 0.05},
 	{"load_pessimism", "Load Pessimism", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75},
 	{"outage_hours", "Assumed Outage", "h", "mdi:transmission-tower-off", 1, 24, 1, 6},
 	{"miner_morning_hour", "Miner Morning Decision", "h", "mdi:weather-sunset-up", 0, 23, 1, 9},
@@ -255,6 +259,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			TomorrowShortfallWh: dayAfterShortfall(h, end),
 			MinerTransition:     set["miner_transition"],
 			MinerHurdle:         set["miner_hurdle"],
+			HoldMargin:          set["hold_margin"],
 		},
 		horizon: h,
 		state: planner.State{
@@ -300,6 +305,7 @@ func plannerWorker(
 	}
 	results := make(chan result, 1)
 	running := false
+	var lastAction *planner.Action // the previous plan's first-slot choice, held when marginal
 	var latest *DisplayData
 	var nextRun time.Time
 
@@ -325,10 +331,19 @@ func plannerWorker(
 			}
 			nextRun = now.Truncate(plannerInterval).Add(plannerInterval)
 			problem := buildPlannerProblem(takePlannerSnapshot(*latest, b3CapacityWh), lp, now)
+			prev := lastAction
 			running = true
 			go func() {
 				start := time.Now()
-				plan := planner.Solve(problem.params, problem.weights, planner.DefaultGrid, problem.horizon, problem.state, problem.miner)
+				plan := planner.Solve(
+					problem.params,
+					problem.weights,
+					planner.DefaultGrid,
+					problem.horizon,
+					problem.state,
+					problem.miner,
+					prev,
+				)
 				select {
 				case results <- result{plan: plan, took: time.Since(start), problem: problem}:
 				case <-ctx.Done():
@@ -337,6 +352,10 @@ func plannerWorker(
 
 		case r := <-results:
 			running = false
+			if len(r.plan.Steps) > 0 {
+				a := r.plan.Steps[0].Action
+				lastAction = &a
+			}
 			publishPlan(sender, r.plan, r.problem, r.took)
 
 		case <-ctx.Done():
@@ -361,10 +380,18 @@ func actionLabel(a planner.Action) string {
 	return label
 }
 
-// planReason explains the first slot's choice against the runner-up by the cost
-// terms that separate them most.
-func planReason(p planner.Plan) string {
+// planReason explains the first slot's choice against the runner-up: plainly as
+// held or marginal when the two are within margin of each other, otherwise by
+// the cost terms that separate them most.
+func planReason(p planner.Plan, margin float64) string {
 	c, r := p.Chosen, p.RunnerUp
+	if p.Held {
+		return fmt.Sprintf("%s (holding: %s would be only $%.2f better, under the $%.2f margin)",
+			actionLabel(c.Action), actionLabel(r.Action), c.Total()-r.Total(), margin)
+	}
+	if r.Total()-c.Total() < margin {
+		return fmt.Sprintf("%s (marginal: %s is within $%.2f)", actionLabel(c.Action), actionLabel(r.Action), margin)
+	}
 	terms := []struct {
 		name string
 		diff float64 // runner-up minus chosen: positive favours the choice
@@ -396,7 +423,7 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 	}
 	state, _ := json.Marshal(map[string]string{
 		"mode":   actionLabel(p.Steps[0].Action),
-		"reason": planReason(p),
+		"reason": planReason(p, problem.weights.HoldMargin),
 	})
 
 	n := len(p.Steps)

@@ -25,6 +25,11 @@ type Weights struct {
 
 	MinerTransition float64 // $ per full Off↔Standard swing, pro rata by watts
 	MinerHurdle     float64 // $ the miner must win by at a decision point
+
+	// HoldMargin is how much better than the previous plan's choice the new best
+	// must be to replace it for the first slot. Near-ties otherwise flip the
+	// choice from one replan to the next.
+	HoldMargin float64
 }
 
 // PlanSlot is one slot of the horizon: the exogenous inputs plus prices.
@@ -73,11 +78,14 @@ func (b Breakdown) Total() float64 {
 }
 
 // Plan is the planner's output. RunnerUp is the best first-slot choice with a
-// different Multiplus mode, for explaining why Chosen won.
+// different Multiplus mode, for explaining why Chosen won. Held means Chosen is
+// the previous plan's choice, kept because RunnerUp (then the best) didn't beat
+// it by HoldMargin.
 type Plan struct {
 	Steps    []PlanStep
 	Chosen   Breakdown
 	RunnerUp Breakdown
+	Held     bool
 }
 
 // solver holds one solve's grid and value function.
@@ -99,8 +107,9 @@ func (s *solver) idx(b, p, c int, m Miner) int {
 
 // Solve plans the horizon from s0 with the miner currently in miner0, by
 // backward dynamic programming over (B3, PW2, car shortfall, miner mode), then
-// rolls the plan forward from the actual state.
-func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner) Plan {
+// rolls the plan forward from the actual state. prev is the previous plan's
+// first-slot choice (nil if none), kept unless beaten by w.HoldMargin.
+func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, prev *Action) Plan {
 	s := &solver{
 		p:   p,
 		w:   w,
@@ -125,7 +134,7 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner) Pl
 		s.v[t] = make([]float64, n)
 		s.sweep(t)
 	}
-	return s.rollForward(s0, miner0)
+	return s.rollForward(s0, miner0, prev)
 }
 
 // sweep fills v[t] from v[t+1], spreading the B3 rows across CPUs.
@@ -271,11 +280,17 @@ func (s *solver) lookup(t int, st State, m Miner) float64 {
 
 // rollForward replays the plan from the actual state, choosing each slot's
 // action afresh against the value function rather than snapping to the grid.
-func (s *solver) rollForward(st State, m Miner) Plan {
+func (s *solver) rollForward(st State, m Miner, prev *Action) Plan {
 	var plan Plan
 	for t := range s.h {
 		runnerUp, best := s.best(t, st, m)
 		if t == 0 {
+			if prev != nil && *prev != best.Action && s.allowed(t, st, m, *prev) {
+				if held := s.evaluate(t, st, m, *prev); held.Total() <= best.Total()+s.w.HoldMargin {
+					best, runnerUp = held, best
+					plan.Held = true
+				}
+			}
 			plan.Chosen, plan.RunnerUp = best, runnerUp
 		}
 		next, f := Step(s.p, st, best.Action, s.h[t].Slot)
@@ -291,6 +306,19 @@ func (s *solver) rollForward(st State, m Miner) Plan {
 		st, m = next, best.Action.Miner
 	}
 	return plan
+}
+
+// allowed reports whether a is a choice best would have considered for slot t.
+func (s *solver) allowed(t int, st State, m Miner, a Action) bool {
+	x := s.h[t]
+	switch {
+	case x.GridDown && a.Miner != MinerOff,
+		!x.GridDown && !x.MinerDecision && a.Miner != m,
+		a.Car && (!x.CarPluggedIn || st.CarShortWh <= 0),
+		a.Mode == Exact:
+		return false
+	}
+	return true
 }
 
 // axis returns grid points from lo to hi inclusive, about step apart.

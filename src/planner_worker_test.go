@@ -37,7 +37,7 @@ func TestLoadProfile_WeekendsFallBackToAllDays(t *testing.T) {
 	for s := 0; s <= 600; s += 5 {
 		lp.Add(start.Add(time.Duration(s)*time.Second), 2000)
 	}
-	lp.Add(start.Add(20*time.Minute), 0) // close the slot
+	lp.Add(start.Add(20*time.Minute), 0)                                     // close the slot
 	w, ok := lp.Forecast(time.Date(2026, 11, 7, 8, 0, 0, 0, time.Local), 50) // Saturday
 	require.True(t, ok)
 	assert.InDelta(t, 2000, w, 1)
@@ -122,5 +122,20 @@ func TestPlanReason_NamesTheDecidingTerms(t *testing.T) {
 		Chosen:   planner.Breakdown{Action: planner.Action{Mode: planner.DischargeMatch}, Import: 0, Future: 0.17},
 		RunnerUp: planner.Breakdown{Action: planner.Action{Mode: planner.Idle}, Import: 0.31},
 	}
-	assert.Equal(t, "DischargeMatch beats Idle by $0.14 (import +0.31, later -0.17)", planReason(plan))
+	assert.Equal(t, "DischargeMatch beats Idle by $0.14 (import +0.31, later -0.17)", planReason(plan, 0.05))
+}
+
+func TestPlanReason_SaysPlainlyWhenMarginal(t *testing.T) {
+	charge := planner.Action{Mode: planner.Charge, ChargeW: 1000, Miner: planner.MinerStandard}
+	idle := planner.Action{Mode: planner.Idle, Miner: planner.MinerStandard}
+	plan := planner.Plan{
+		Chosen:   planner.Breakdown{Action: charge, PWWear: 0.01},
+		RunnerUp: planner.Breakdown{Action: idle, Future: 0.012},
+	}
+	assert.Equal(t, "Charge 1000W miner Standard (marginal: Idle miner Standard is within $0.05)", planReason(plan, 0.05))
+
+	plan.Held = true
+	plan.Chosen, plan.RunnerUp = planner.Breakdown{Action: idle, Future: 0.03}, planner.Breakdown{Action: charge}
+	assert.Equal(t, "Idle miner Standard (holding: Charge 1000W miner Standard would be only $0.03 better, under the $0.05 margin)",
+		planReason(plan, 0.05))
 }
