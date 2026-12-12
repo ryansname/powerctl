@@ -37,9 +37,10 @@ const (
 	plannerSettingPrefix  = "powerctl_planner_"
 	plannerUnservedNZDkWh = 10.0 // keeping the lights on beats everything
 	plannerPWHighFrac     = 0.95
-	// plannerPWHighPen keeps PW2 below 95% while the grid is down or assumed
-	// down (expecting power cuts): about $0.50 an hour at 100%. The alternatives
-	// then are charging B3 or curtailing, both nearly free, so it always wins.
+	// plannerPWHighPen keeps PW2 below 95% while expecting power cuts with the
+	// grid still up: entering an outage above 95% is rocky (lights flicker as PW2
+	// fights more inverter capacity than it can absorb). Once off-grid PW2
+	// curtails fine, so it doesn't apply then. About $0.50 an hour at 100%.
 	plannerPWHighPen = 0.50 / ((1 - plannerPWHighFrac) * 13.5)
 	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
 	plannerLoadNowTau     = 10 * time.Minute
@@ -117,7 +118,7 @@ var plannerSettings = []plannerSetting{
 var retiredPlannerSettings = []string{
 	"storage_tomorrow", "storage_beyond", "mining_fraction", "mining_export_multiplier", "load_pessimism",
 	"storage_needed", "storage_surplus", // the horizon now runs far enough that the end value doesn't steer it
-	"pw2_high_penalty", // built in, and only while the grid is down or assumed down
+	"pw2_high_penalty", // built in, and only while expecting power cuts with the grid up
 }
 
 func (s plannerSetting) id() string { return plannerSettingPrefix + s.key }
@@ -351,7 +352,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 		weights: planner.Weights{
 			CarValue:            set["car_value"],
 			PWWear:              set["pw2_wear"],
-			PWHighPen:           plannerPWHighPen,
+			PWHighPen:           outageRiskPWHighPen(s),
 			PWHighFrac:          plannerPWHighFrac,
 			Unserved:            plannerUnservedNZDkWh,
 			StorageValue:        exportBaseNZD, // what's left at the end could at least be sold
@@ -367,6 +368,15 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 		},
 		miner: s.miner,
 	}
+}
+
+// outageRiskPWHighPen is the PW2 above-95% cost: only while an outage could
+// start, i.e. expecting power cuts with the grid still up.
+func outageRiskPWHighPen(s plannerSnapshot) float64 {
+	if s.expectingCuts && s.gridUp {
+		return plannerPWHighPen
+	}
+	return 0
 }
 
 // replanTrigger decides when to plan: on the fixed cadence, and as soon as the

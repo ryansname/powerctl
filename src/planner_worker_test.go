@@ -223,3 +223,12 @@ func TestEchoPlannerCommands_EchoesEachNewCommandOnce(t *testing.T) {
 	echoPlannerCommands(data, last, sender)
 	assert.Equal(t, formatSetting(st.max), string((<-out).Payload), "clamped to the setting's range")
 }
+
+func TestOutageRiskPWHighPen_OnlyWhileACutCouldStart(t *testing.T) {
+	snap := plannerTestSnapshot()
+	assert.Zero(t, outageRiskPWHighPen(snap), "no cuts expected")
+	snap.expectingCuts = true
+	assert.Positive(t, outageRiskPWHighPen(snap), "a cut could start any time")
+	snap.gridUp = false
+	assert.Zero(t, outageRiskPWHighPen(snap), "already off-grid: PW2 curtails fine")
+}

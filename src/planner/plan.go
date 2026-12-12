@@ -12,9 +12,9 @@ import (
 type Weights struct {
 	CarValue   float64 // $/kWh into the car while it is short of target
 	PWWear     float64 // $/kWh through PW2, charge and discharge
-	// PWHighPen is $/kWh·h PW2 holds above PWHighFrac while the grid is down:
-	// off-grid, a full PW2 can't absorb a surplus, and that is what trips
-	// things. With the grid up a full PW2 just exports, so it costs nothing.
+	// PWHighPen is $/kWh·h PW2 holds above PWHighFrac, in every slot. The
+	// caller sets it only while an outage could start: going off-grid above 95%
+	// is rocky, as PW2 fights more inverter capacity than it can absorb.
 	PWHighPen  float64
 	PWHighFrac float64
 	Unserved   float64 // $/kWh of load that goes dark; dwarfs everything else
@@ -258,10 +258,7 @@ func (s *solver) evaluate(t int, x PlanSlot, st State, m Miner, a Action) (Break
 
 func (s *solver) slotCost(x PlanSlot, st State, f Flows) Breakdown {
 	hours := s.p.SlotHours
-	high := 0.0
-	if x.GridDown {
-		high = max(0, st.PWWh-s.w.PWHighFrac*s.p.PWCapacityWh) / 1000
-	}
+	high := max(0, st.PWWh-s.w.PWHighFrac*s.p.PWCapacityWh) / 1000
 	return Breakdown{
 		Import:   f.ImportWh / 1000 * x.ImportPrice,
 		Export:   -f.ExportWh / 1000 * x.ExportPrice,

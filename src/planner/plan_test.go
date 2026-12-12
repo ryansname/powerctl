@@ -204,25 +204,24 @@ func TestSolve_NeverHoldsAChoiceThatIsNoLongerAllowed(t *testing.T) {
 	assert.False(t, plan.Steps[0].Action.Car)
 }
 
-func TestSolve_KeepsPW2Below95OnlyWhenAnOutageIsAssumed(t *testing.T) {
+func TestSolve_PW2HighPenaltyKeepsItBelow95(t *testing.T) {
 	p := DefaultParams(tenMin)
 	// A sunny 2h with B3 room to spare: PW2 fills from the surplus unless B3
 	// takes it. The surplus is on the powerhouse side, as B3 can't charge from
 	// house-side Solar 2.
-	sunny := func(gridDown bool) []PlanSlot {
-		return horizon(12, func(_ int, x *PlanSlot) { x.Solar1W, x.Solar2W, x.BaseLoadW, x.GridDown = 3500, 500, 500, gridDown })
-	}
+	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar1W, x.Solar2W, x.BaseLoadW = 3500, 500, 500 })
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: 0.94 * p.PWCapacityWh}
 	w := testWeights()
-	w.PWHighPen = 1
 	w.StorageValue = 0.05 // storing in B3 is worth less than selling
 
-	up := Solve(p, w, DefaultGrid, sunny(false), s0, MinerOff, nil)
-	assert.Greater(t, up.Steps[len(up.Steps)-1].State.PWWh, 0.95*p.PWCapacityWh, "grid up: PW2 fills and the rest sells")
+	w.PWHighPen = 0
+	free := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
+	assert.Greater(t, free.Steps[len(free.Steps)-1].State.PWWh, 0.95*p.PWCapacityWh, "no penalty: PW2 fills and the rest sells")
 
-	down := Solve(p, w, DefaultGrid, sunny(true), s0, MinerOff, nil)
-	for _, st := range down.Steps[1:] {
-		assert.LessOrEqual(t, st.State.PWWh, 0.95*p.PWCapacityWh+50, "outage: B3 takes the surplus")
+	w.PWHighPen = 1
+	kept := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
+	for _, st := range kept.Steps[1:] {
+		assert.LessOrEqual(t, st.State.PWWh, 0.95*p.PWCapacityWh+50, "penalised: B3 takes the surplus")
 	}
 }
 

@@ -185,7 +185,8 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
   in Go, much less after pruning. No
   sliding/coarse horizon needed; add it only if profiling says so.
 - Slot cost: `import×price − export×price − car_kWh×car_value
-  − miner_kWh×mining_value + PW2_kWh×wear + max(0, PW2−95%)×penalty (grid-down slots only)
+  − miner_kWh×mining_value + PW2_kWh×wear + max(0, PW2−95%)×penalty (only while expecting power cuts with the grid up:
+  entering an outage above 95% is rocky; once off-grid PW2 curtails fine)
   + miner_transition_cost`.
   Floors are infeasible; unserved load costs far more than anything else. The
   current miner mode is read from live state.
