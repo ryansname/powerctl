@@ -185,12 +185,12 @@ tomorrow).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
   choosing each slot afresh rather than snapping to grid points. The worst case
-  (48h, car plugged in) takes 1.9s on 8 cores. Halving the grid steps changes
-  total cost by 0.3% and leaves end states the same, but flips ~30% of slots
-  between near-equal choices (e.g. adjacent charge levels). Only slot 0 is
-  executed, but consecutive replans could flap between near-ties; if that shows
-  up in shadow mode, prefer the previous mode unless the alternative wins by a
-  small margin.
+  (48h, car plugged in) takes ~2.2s on an M1. B3 is gridded at 500 Wh: at
+  1000 Wh a 10-min slot moves less than one step, so interpolation noise made
+  the Multiplus jump between near-equal timings (twice the setpoint travel and
+  jumps over 1.5 kW for the same cost). Finer than 500 Wh, or PW2 below
+  500 Wh, changed nothing measurable. Consecutive replans are kept from
+  flapping by the hold margin.
 
 ### Grid down
 

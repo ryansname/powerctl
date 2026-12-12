@@ -50,9 +50,10 @@ type Grid struct {
 	CarLevels int
 }
 
-// DefaultGrid is fine enough that the plan doesn't change with it, and coarse
+// DefaultGrid is fine enough that a 10-min slot spans more than one B3 step
+// (coarser, interpolation noise makes the plan jumpy), and coarse
 // enough to solve in well under the replanning interval.
-var DefaultGrid = Grid{B3StepWh: 1000, PWStepWh: 500, CarLevels: 5}
+var DefaultGrid = Grid{B3StepWh: 500, PWStepWh: 500, CarLevels: 5}
 
 // PlanStep is one slot of the plan, rolled forward from the actual state.
 type PlanStep struct {
