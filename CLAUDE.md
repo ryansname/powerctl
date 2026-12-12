@@ -99,6 +99,8 @@ Goroutine-based with message passing via channels. All source code in `src/`.
 
 21. **snapmakerCameraWorker** (src/snapmaker_camera_worker.go) - Keeps the Snapmaker U1 camera capturing while `sensor.snapmaker_u1_print_state` is `printing`: sends `camera.start_monitor` over Moonraker's websocket (HTTP JSON-RPC rejects it) every minute; stock firmware stops 6 min after the last call. Frames land at `/server/files/camera/monitor.jpg` (`/webcam/` is a dead stub). Host comes from the integration camera's `snapshot_url` attribute, so that entity must stay enabled. Live test: `-tags snapmaker_integration`
 
+22. **plannerWorker** (src/planner_worker.go) - Strategy planner, **shadow only** (publishes, controls nothing). Every 10 min builds a horizon to 06:00 the day after tomorrow (Solcast today+tomorrow × per-array multipliers, base-load profile percentile, B2 rule trajectory, Octopus prices via `ImportPrice`/`ExportPrice`, assumed outage while grid down or expecting cuts) and runs `planner.Solve` off-loop. Weights/settings are `number.powerctl_planner_*` (durable in state.toml). Publishes `sensor.powerctl_planner_mode` (plan in attributes) and `sensor.powerctl_planner_reason`. Keeps a 28-day base-load profile (load − miner − car) in `<data-dir>/load_profile.json`. The pure simulation/solver is `src/planner/`; design in `docs/strategy-planner.md`
+
 ### Data Structures
 
 **DisplayData** (broadcast to all workers):

@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -157,4 +158,19 @@ func TestExtractDynamicInput(t *testing.T) {
 	assert.InDelta(t, 2500.0, input.ForecastRemainingWh, 0.001) // Wh, passed through
 	assert.InDelta(t, 43500.0, input.Battery3CapacityWh, 0.001)
 	assert.InDelta(t, 3.9, input.SolarMultiplier, 0.001)
+}
+
+func TestImportPrice(t *testing.T) {
+	assert.InDelta(t, importPeakNZD, ImportPrice(time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)), 1e-9)     // Mon morning
+	assert.InDelta(t, importOffpeakNZD, ImportPrice(time.Date(2026, 12, 14, 13, 0, 0, 0, time.Local)), 1e-9) // Mon midday
+	assert.InDelta(t, importOffpeakNZD, ImportPrice(time.Date(2026, 12, 13, 8, 0, 0, 0, time.Local)), 1e-9)  // Sun morning
+	assert.InDelta(t, importNightNZD, ImportPrice(time.Date(2026, 12, 14, 2, 0, 0, 0, time.Local)), 1e-9)
+}
+
+func TestExportPrice(t *testing.T) {
+	assert.InDelta(t, exportPeakNZD, ExportPrice(time.Date(2026, 12, 14, 18, 0, 0, 0, time.Local)), 1e-9) // summer peak, no rebate
+	assert.InDelta(t, exportBaseNZD, ExportPrice(time.Date(2026, 12, 14, 13, 0, 0, 0, time.Local)), 1e-9) // midday
+	assert.InDelta(t, 0.2424, ExportPrice(time.Date(2026, 7, 13, 8, 0, 0, 0, time.Local)), 1e-9)          // winter Mon morning, rebated
+	assert.InDelta(t, 0.1924, ExportPrice(time.Date(2026, 7, 13, 21, 30, 0, 0, time.Local)), 1e-9)        // rebate past the peak
+	assert.InDelta(t, exportBaseNZD, ExportPrice(time.Date(2026, 7, 12, 18, 0, 0, 0, time.Local)), 1e-9)  // winter Sun: no rebate
 }

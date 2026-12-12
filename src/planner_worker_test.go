@@ -1,0 +1,126 @@
+package main
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/ryansname/powerctl/src/planner"
+)
+
+func TestLoadProfile_SlotMeansAndPercentiles(t *testing.T) {
+	lp := newLoadProfile()
+	// Five Mondays at 08:00 with base loads 1000..5000W, each held for the slot.
+	for week := 0; week < 5; week++ {
+		start := time.Date(2026, 11, 2+7*week, 8, 0, 0, 0, time.Local)
+		for s := 0; s <= 600; s += 5 {
+			lp.Add(start.Add(time.Duration(s)*time.Second), float64(1000*(week+1)))
+		}
+	}
+	monday := time.Date(2026, 12, 7, 8, 5, 0, 0, time.Local)
+	w, ok := lp.Forecast(monday, 50)
+	require.True(t, ok)
+	assert.InDelta(t, 3000, w, 1)
+	w, _ = lp.Forecast(monday, 75)
+	assert.InDelta(t, 4000, w, 1)
+
+	_, ok = lp.Forecast(time.Date(2026, 12, 7, 14, 0, 0, 0, time.Local), 50)
+	assert.False(t, ok, "no history for that slot")
+}
+
+func TestLoadProfile_WeekendsFallBackToAllDays(t *testing.T) {
+	lp := newLoadProfile()
+	start := time.Date(2026, 11, 2, 8, 0, 0, 0, time.Local) // Monday
+	for s := 0; s <= 600; s += 5 {
+		lp.Add(start.Add(time.Duration(s)*time.Second), 2000)
+	}
+	lp.Add(start.Add(20*time.Minute), 0) // close the slot
+	w, ok := lp.Forecast(time.Date(2026, 11, 7, 8, 0, 0, 0, time.Local), 50) // Saturday
+	require.True(t, ok)
+	assert.InDelta(t, 2000, w, 1)
+}
+
+func TestLoadProfile_PersistsAndPrunes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load_profile.json")
+	lp := newLoadProfile()
+	old := time.Date(2026, 10, 1, 8, 0, 0, 0, time.Local)
+	recent := time.Date(2026, 12, 1, 8, 0, 0, 0, time.Local)
+	for _, start := range []time.Time{old, recent} {
+		for s := 0; s <= 600; s += 5 {
+			lp.Add(start.Add(time.Duration(s)*time.Second), 1500)
+		}
+	}
+	lp.Add(recent.Add(20*time.Minute), 0)
+	lp.save(path)
+
+	got := loadLoadProfile(path)
+	assert.Contains(t, got.Days, "2026-12-01")
+	assert.NotContains(t, got.Days, "2026-10-01", "older than the window")
+}
+
+func plannerTestSnapshot() plannerSnapshot {
+	settings := map[string]float64{}
+	for _, st := range plannerSettings {
+		settings[st.key] = st.def
+	}
+	return plannerSnapshot{
+		settings:     settings,
+		b3SOC:        50,
+		pwSOC:        60,
+		b2Wh:         3000,
+		carSOC:       60,
+		carLimit:     80,
+		carPluggedIn: true,
+		gridUp:       true,
+		b3CapacityWh: 43500,
+	}
+}
+
+func TestBuildPlannerProblem_HorizonRunsTo6amTheDayAfterTomorrow(t *testing.T) {
+	now := time.Date(2026, 12, 14, 13, 7, 0, 0, time.Local)
+	pr := buildPlannerProblem(plannerTestSnapshot(), newLoadProfile(), now)
+
+	assert.Equal(t, time.Date(2026, 12, 14, 13, 0, 0, 0, time.Local), pr.horizon[0].Start)
+	last := pr.horizon[len(pr.horizon)-1].Start
+	assert.Equal(t, time.Date(2026, 12, 16, 5, 50, 0, 0, time.Local), last)
+	assert.InDelta(t, 0.2*75000, pr.state.CarShortWh, 1e-6)
+	assert.InDelta(t, 21750, pr.state.B3Wh, 1e-6)
+}
+
+func TestBuildPlannerProblem_PricesAndMinerDecisions(t *testing.T) {
+	now := time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local) // Monday
+	pr := buildPlannerProblem(plannerTestSnapshot(), newLoadProfile(), now)
+
+	first := pr.horizon[0]
+	assert.InDelta(t, importPeakNZD, first.ImportPrice, 1e-9)
+	assert.InDelta(t, exportPeakNZD/2, first.MiningPrice, 1e-9)
+	var decisions []string
+	for _, x := range pr.horizon {
+		if x.MinerDecision {
+			decisions = append(decisions, x.Start.Format("02 15:04"))
+		}
+	}
+	assert.Equal(t, []string{"14 09:00", "14 21:00", "15 09:00", "15 21:00"}, decisions)
+}
+
+func TestBuildPlannerProblem_OutageAssumedWhileGridDown(t *testing.T) {
+	snap := plannerTestSnapshot()
+	snap.gridUp = false
+	now := time.Date(2026, 12, 14, 13, 0, 0, 0, time.Local)
+	pr := buildPlannerProblem(snap, newLoadProfile(), now)
+
+	assert.True(t, pr.horizon[0].GridDown)
+	assert.True(t, pr.horizon[35].GridDown, "inside the assumed 6h")
+	assert.False(t, pr.horizon[36].GridDown, "assumed back after 6h")
+}
+
+func TestPlanReason_NamesTheDecidingTerms(t *testing.T) {
+	plan := planner.Plan{
+		Chosen:   planner.Breakdown{Action: planner.Action{Mode: planner.DischargeMatch}, Import: 0, Future: 0.17},
+		RunnerUp: planner.Breakdown{Action: planner.Action{Mode: planner.Idle}, Import: 0.31},
+	}
+	assert.Equal(t, "DischargeMatch beats Idle by $0.14 (import +0.31, later -0.17)", planReason(plan))
+}

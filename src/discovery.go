@@ -62,6 +62,7 @@ func announceDiscovery(s *MQTTSender, batteries []BatteryConfig) {
 	logErr("dynamic auto switch", s.CreateDynamicAutoSwitch())
 	logErr("car charging switch", s.CreateCarChargingSwitch())
 	logErr("car charging cutoff entity", s.CreateCarChargingBattery3CutoffEntity())
+	logErr("planner entities", s.CreatePlannerEntities())
 	logErr("water tank entities", s.CreateWaterTankEntities())
 	logErr("tank flush mode binary sensor", s.CreateTankFlushModeBinarySensor())
 }

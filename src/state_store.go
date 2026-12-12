@@ -48,7 +48,7 @@ type durableEntry struct {
 
 // durableTopics is the registry of persisted control entities. Bool values are
 // stored/published as HA's default switch payloads ("ON"/"OFF").
-var durableTopics = []durableEntry{
+var durableTopics = append([]durableEntry{
 	{Key: "powerctl_enabled", StateTopic: TopicPowerctlEnabledState, Kind: kindBool, Fallback: payloadOn},
 	{Key: "inverter_enabled", StateTopic: TopicPowerhouseInvertersEnabledState, Kind: kindBool, Fallback: payloadOn},
 	{Key: "expecting_power_cuts", StateTopic: TopicExpectingPowerCutsState, Kind: kindBool, Fallback: payloadOn},
@@ -56,7 +56,7 @@ var durableTopics = []durableEntry{
 	{Key: "car_charging", StateTopic: TopicCarChargingEnabledState, Kind: kindBool, Fallback: payloadOff},
 	{Key: "pw2_discharge_mode", StateTopic: TopicPW2DischargeMode, Kind: kindString, Fallback: PW2DischargeModeAuto},
 	{Key: "car_charging_b3_cutoff", StateTopic: TopicCarChargingBattery3CutoffState, Kind: kindFloat, Fallback: "20"},
-}
+}, plannerDurableEntries()...)
 
 // durableStateTopics is the set of control state topics powerctl owns. The
 // sender always publishes these (bypassing the enabled gate and change-detection)

@@ -418,12 +418,18 @@ func buildOctopusTariff() map[string]any {
 	}
 
 	// Buy rates: PARTIAL_PEAK billed at ON_PEAK rate (same hours, just a label).
-	buyRates := map[string]any{bandOnPeak: 0.42, bandPartialPeak: 0.42, bandOffPeak: 0.34, bandSuperOffPeak: 0.22}
+	buyRates := map[string]any{
+		bandOnPeak:       importPeakNZD,
+		bandPartialPeak:  importPeakNZD,
+		bandOffPeak:      importOffpeakNZD,
+		bandSuperOffPeak: importNightNZD,
+	}
 
 	// Sell rates per season — ON_PEAK ≥ PARTIAL_PEAK ≥ OFF_PEAK in every case.
-	sellSummerRates := map[string]any{bandOnPeak: 0.19, bandOffPeak: 0.14, bandSuperOffPeak: 0.14}
-	sellShoulderRates := map[string]any{bandOnPeak: 0.2424, bandPartialPeak: 0.19, bandOffPeak: 0.14, bandSuperOffPeak: 0.14}
-	sellWinterRates := map[string]any{bandOnPeak: 0.2424, bandPartialPeak: 0.19, bandOffPeak: 0.14, bandSuperOffPeak: 0.14}
+	rebated := exportPeakNZD + exportRebateNZD
+	sellSummerRates := map[string]any{bandOnPeak: exportPeakNZD, bandOffPeak: exportBaseNZD, bandSuperOffPeak: exportBaseNZD}
+	sellShoulderRates := map[string]any{bandOnPeak: rebated, bandPartialPeak: exportPeakNZD, bandOffPeak: exportBaseNZD, bandSuperOffPeak: exportBaseNZD}
+	sellWinterRates := map[string]any{bandOnPeak: rebated, bandPartialPeak: exportPeakNZD, bandOffPeak: exportBaseNZD, bandSuperOffPeak: exportBaseNZD}
 
 	demandCharges := map[string]any{
 		bandALL:           zeroAll,

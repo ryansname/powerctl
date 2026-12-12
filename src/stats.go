@@ -52,6 +52,7 @@ var kiloToBaseUnitTopics = map[string]bool{
 	// Power sensors (kW → W)
 	"homeassistant/sensor/home_sweet_home_battery_power_2/state": true,
 	topicHouseLoadPower2: true,
+	topicCarChargerPower: true,
 	topicSitePower:       true,
 	// Energy sensors (kWh → Wh)
 	TopicBattery1Energy: true,
@@ -346,6 +347,15 @@ var preSeededTopics = []SensorMessage{
 	// A printer must never hold the startup gate shut. Both are retained today, but
 	// they vanish if the integration or its camera entity is removed or disabled;
 	// the sentinels read as "not printing, no host".
+	// The planner's car and miner inputs come from integrations that go
+	// unavailable when the car sleeps or the miner is unreachable, and Solcast's
+	// tomorrow forecast is an attribute topic; none may hold the startup gate.
+	// The sentinels read as no car demand, no miner draw and no forecast.
+	{Topic: topicCarChargeLimit, Value: "0"},
+	{Topic: topicCarPluggedIn, Value: availabilityFlagOff},
+	{Topic: topicCarChargerPower, Value: "0"},
+	{Topic: topicMinerLoad, Value: "0"},
+	{Topic: topicSolcastTomorrow, Value: "[]"},
 	{Topic: TopicSnapmakerPrintState, Value: hvacModeUnknown},
 	{Topic: TopicSnapmakerSnapshotURL, Value: ""},
 }

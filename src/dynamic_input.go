@@ -140,6 +140,42 @@ func InRebateWindow(t time.Time) bool {
 	return false
 }
 
+// Octopus/Vector prices, NZD/kWh. The Powerwall's tariff (buildOctopusTariff) and
+// the planner both read these, so they can't drift apart.
+const (
+	importPeakNZD    = 0.42
+	importOffpeakNZD = 0.34
+	importNightNZD   = 0.22
+	exportPeakNZD    = 0.19
+	exportBaseNZD    = 0.14
+	exportRebateNZD  = 0.0524 // Vector rebate, weekdays in InRebateWindow
+)
+
+// ImportPrice is what a kWh bought at t costs.
+func ImportPrice(t time.Time) float64 {
+	switch CurrentTariff(t) {
+	case TariffPeak:
+		return importPeakNZD
+	case TariffOffpeak:
+		return importOffpeakNZD
+	default:
+		return importNightNZD
+	}
+}
+
+// ExportPrice is what a kWh sold at t earns. The rebate only applies on
+// weekdays: weekends are off-peak all day.
+func ExportPrice(t time.Time) float64 {
+	price := exportBaseNZD
+	if CurrentTariff(t) == TariffPeak {
+		price = exportPeakNZD
+	}
+	if wd := t.Local().Weekday(); wd != time.Saturday && wd != time.Sunday && InRebateWindow(t) {
+		price += exportRebateNZD
+	}
+	return price
+}
+
 // Topics returns all MQTT topics needed by the dynamic controller.
 func (c DynamicInputConfig) Topics() []string {
 	topics := []string{

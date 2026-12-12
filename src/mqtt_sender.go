@@ -422,6 +422,114 @@ func (s *MQTTSender) createSelect(uniqueID, name, icon, stateTopic string, optio
 	return nil
 }
 
+// createNumber creates an optimistic HA number on the Powerctl device. object_id
+// pins the entity_id (number.<uniqueID>) so its statestream topic is predictable.
+func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stateTopic string, minV, maxV, step float64) error {
+	type haDeviceConfig struct {
+		Identifiers  []string `json:"identifiers"`
+		Name         string   `json:"name"`
+		Manufacturer string   `json:"manufacturer,omitempty"`
+	}
+
+	type haNumberConfig struct {
+		Name          string         `json:"name"`
+		UniqueId      string         `json:"unique_id"`
+		ObjectId      string         `json:"object_id"`
+		CommandTopic  string         `json:"command_topic"`
+		StateTopic    string         `json:"state_topic"`
+		UnitOfMeasure string         `json:"unit_of_measurement,omitempty"`
+		Min           float64        `json:"min"`
+		Max           float64        `json:"max"`
+		Step          float64        `json:"step"`
+		Mode          string         `json:"mode"`
+		Icon          string         `json:"icon,omitempty"`
+		Optimistic    bool           `json:"optimistic"`
+		Device        haDeviceConfig `json:"device"`
+	}
+
+	payload, err := json.Marshal(haNumberConfig{
+		Name:          name,
+		UniqueId:      uniqueID,
+		ObjectId:      uniqueID,
+		CommandTopic:  commandTopic,
+		StateTopic:    stateTopic,
+		UnitOfMeasure: unit,
+		Min:           minV,
+		Max:           maxV,
+		Step:          step,
+		Mode:          "box",
+		Icon:          icon,
+		Optimistic:    true,
+		Device: haDeviceConfig{
+			Identifiers:  []string{deviceIDPowerctl},
+			Name:         deviceNamePowerctl,
+			Manufacturer: deviceManufacturerCustom,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	s.Send(MQTTMessage{Topic: "homeassistant/number/" + uniqueID + "/config", Payload: payload, QoS: 2, Retain: true})
+	return nil
+}
+
+// createTextSensor creates a text sensor on the Powerctl device reading jsonKey
+// from stateTopic, optionally with JSON attributes. It expires to unavailable
+// if powerctl stops publishing.
+func (s *MQTTSender) createTextSensor(uniqueID, name, icon, stateTopic, jsonKey, attributesTopic string) error {
+	type haDeviceConfig struct {
+		Identifiers  []string `json:"identifiers"`
+		Name         string   `json:"name"`
+		Manufacturer string   `json:"manufacturer,omitempty"`
+	}
+
+	type haSensorConfig struct {
+		Name                string         `json:"name"`
+		UniqueId            string         `json:"unique_id"`
+		ObjectId            string         `json:"object_id"`
+		StateTopic          string         `json:"state_topic"`
+		ValueTemplate       string         `json:"value_template"`
+		JsonAttributesTopic string         `json:"json_attributes_topic,omitempty"`
+		ExpireAfter         uint           `json:"expire_after"`
+		Icon                string         `json:"icon,omitempty"`
+		Device              haDeviceConfig `json:"device"`
+	}
+
+	payload, err := json.Marshal(haSensorConfig{
+		Name:                name,
+		UniqueId:            uniqueID,
+		ObjectId:            uniqueID,
+		StateTopic:          stateTopic,
+		ValueTemplate:       "{{ value_json." + jsonKey + " }}",
+		JsonAttributesTopic: attributesTopic,
+		ExpireAfter:         60 * 30,
+		Icon:                icon,
+		Device: haDeviceConfig{
+			Identifiers:  []string{deviceIDPowerctl},
+			Name:         deviceNamePowerctl,
+			Manufacturer: deviceManufacturerCustom,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	s.Send(MQTTMessage{Topic: "homeassistant/sensor/" + uniqueID + "/config", Payload: payload, QoS: 2, Retain: true})
+	return nil
+}
+
+// CreatePlannerEntities creates the planner's settings and its shadow-plan sensors.
+func (s *MQTTSender) CreatePlannerEntities() error {
+	for _, st := range plannerSettings {
+		if err := s.createNumber(st.id(), st.name, st.unit, st.icon, st.commandTopic(), st.stateTopic(), st.min, st.max, st.step); err != nil {
+			return err
+		}
+	}
+	if err := s.createTextSensor("powerctl_planner_mode", "Planner Mode", "mdi:strategy", TopicPlannerState, "mode", TopicPlannerAttributes); err != nil {
+		return err
+	}
+	return s.createTextSensor("powerctl_planner_reason", "Planner Reason", "mdi:head-question", TopicPlannerState, "reason", "")
+}
+
 // CreatePowerctlSwitch creates the powerctl_enabled switch via MQTT discovery
 func (s *MQTTSender) CreatePowerctlSwitch() error {
 	return s.createSwitch("powerctl_enabled", "Enabled", "mdi:power", TopicPowerctlEnabledState)

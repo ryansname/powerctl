@@ -10,7 +10,6 @@ import (
 func testWeights() Weights {
 	return Weights{
 		CarValue:        0.25,
-		MiningValue:     0.05,
 		PWWear:          0.02,
 		PWHighPen:       0.01,
 		PWHighFrac:      0.95,
@@ -26,7 +25,7 @@ func horizon(n int, set func(i int, x *PlanSlot)) []PlanSlot {
 	h := make([]PlanSlot, n)
 	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
 	for i := range h {
-		h[i] = PlanSlot{Start: start.Add(time.Duration(i) * 10 * time.Minute), ImportPrice: 0.30, ExportPrice: 0.10}
+		h[i] = PlanSlot{Start: start.Add(time.Duration(i) * 10 * time.Minute), ImportPrice: 0.30, ExportPrice: 0.10, MiningPrice: 0.05}
 		if set != nil {
 			set(i, &h[i])
 		}
@@ -99,25 +98,24 @@ func TestSolve_CarTakesSurplusOverExport(t *testing.T) {
 
 func TestSolve_MinerNeedsAClearWin(t *testing.T) {
 	p := DefaultParams(tenMin)
-	h := horizon(12, func(i int, x *PlanSlot) {
-		x.Solar2W, x.BaseLoadW, x.ExportPrice = 5000, 500, 0.05
-		x.MinerDecision = i == 0
-	})
+	mining := func(price float64) []PlanSlot {
+		return horizon(12, func(i int, x *PlanSlot) {
+			x.Solar2W, x.BaseLoadW, x.ExportPrice, x.MiningPrice = 5000, 500, 0.05, price
+			x.MinerDecision = i == 0
+		})
+	}
 	s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
-
 	w := testWeights()
-	w.MiningValue = 0.06 // barely beats exporting
-	assert.Equal(t, MinerOff, Solve(p, w, DefaultGrid, h, s0, MinerOff).Steps[0].Action.Miner)
 
-	w.MiningValue = 0.60
-	assert.NotEqual(t, MinerOff, Solve(p, w, DefaultGrid, h, s0, MinerOff).Steps[0].Action.Miner)
+	// Barely beats exporting.
+	assert.Equal(t, MinerOff, Solve(p, w, DefaultGrid, mining(0.06), s0, MinerOff).Steps[0].Action.Miner)
+	assert.NotEqual(t, MinerOff, Solve(p, w, DefaultGrid, mining(0.60), s0, MinerOff).Steps[0].Action.Miner)
 }
 
 func TestSolve_MinerHoldsBetweenDecisionPoints(t *testing.T) {
 	p := DefaultParams(tenMin)
 	w := testWeights()
-	w.MiningValue = 0.60
-	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar2W, x.BaseLoadW = 5000, 500 })
+	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar2W, x.BaseLoadW, x.MiningPrice = 5000, 500, 0.60 })
 	s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff)
 

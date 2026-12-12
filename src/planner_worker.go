@@ -1,0 +1,426 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ryansname/powerctl/src/governor"
+	"github.com/ryansname/powerctl/src/planner"
+)
+
+// The planner runs in shadow: it plans every plannerInterval and publishes the
+// plan and why, but controls nothing yet. See docs/strategy-planner.md.
+
+const (
+	plannerInterval = 10 * time.Minute
+	plannerSlot     = 10 * time.Minute
+
+	TopicPlannerState      = "powerctl/planner/state"
+	TopicPlannerAttributes = "powerctl/planner/attributes"
+
+	topicCarChargeLimit   = "homeassistant/number/plb942_charge_limit/state"
+	topicCarPluggedIn     = "homeassistant/binary_sensor/plb942_charger/state"
+	topicCarChargerPower  = "homeassistant/sensor/plb942_charger_power/state" // kW, converted
+	topicMinerLoad        = "homeassistant/sensor/miner1_cur_load/state"
+	topicSolcastTomorrow  = "homeassistant/sensor/solcast_pv_forecast_forecast_tomorrow/detailedForecast"
+	topicBattery3SOC      = "homeassistant/sensor/battery_3_state_of_charge/state"
+	topicGridStatus       = "homeassistant/binary_sensor/home_sweet_home_grid_status_2/state"
+	topicCarBatterySOC    = "homeassistant/sensor/plb942_battery/state"
+	plannerSettingPrefix  = "powerctl_planner_"
+	plannerUnservedNZDkWh = 10.0 // keeping the lights on beats everything
+	plannerPWHighFrac     = 0.95
+	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
+)
+
+// Per-array multipliers on the single-site Solcast forecast: the 75th percentile
+// of actual ÷ forecast daily energy over Oct–Dec 2026. Curtailment (Solar 5 and
+// Solar 2 often, the others sometimes) only ever lowers the actual, so the median
+// reads low; the upper tail is inflated by days sunnier than forecast. Array kWp
+// ÷ the Solcast site's kWp would be the principled replacement.
+const (
+	solarMultiplier1  = 3.18
+	solarMultiplier2  = 4.15
+	solarMultiplier34 = 4.64
+	solarMultiplier5  = 4.00
+)
+
+const unitNZDPerKWh = "NZD/kWh"
+
+// plannerSetting is a planner weight or setting exposed as an HA number and
+// persisted with the other control state.
+type plannerSetting struct {
+	key, name, unit, icon string
+	min, max, step, def   float64
+}
+
+// Starting values keep the stated priorities: storage for tomorrow (0.40) > car
+// (0.30) > selling (0.14–0.24) > mining (half the export price). Storage beyond
+// tomorrow's need sits between selling at peak and off-peak.
+var plannerSettings = []plannerSetting{
+	{"car_value", "Planner Car Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30},
+	{"storage_tomorrow", "Planner Storage Value Tomorrow", unitNZDPerKWh, "mdi:battery-clock", 0, 1, 0.01, 0.40},
+	{"storage_beyond", "Planner Storage Value Beyond", unitNZDPerKWh, "mdi:battery-plus", 0, 1, 0.01, 0.20},
+	{"pw2_wear", "Planner PW2 Wear", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05},
+	{"pw2_high_penalty", "Planner PW2 Above 95% Penalty", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02},
+	{"mining_fraction", "Planner Mining Value Fraction Of Export", "x", "mdi:bitcoin", 0, 2, 0.05, 0.5},
+	{"miner_transition", "Planner Miner Transition Cost", "NZD", "mdi:thermometer-alert", 0, 5, 0.1, 0.5},
+	{"miner_hurdle", "Planner Miner Hurdle", "NZD", "mdi:pickaxe", 0, 5, 0.1, 0.5},
+	{"load_pessimism", "Planner Load Pessimism", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75},
+	{"outage_hours", "Planner Assumed Outage", "h", "mdi:transmission-tower-off", 1, 24, 1, 6},
+	{"miner_morning_hour", "Planner Miner Morning Decision", "h", "mdi:weather-sunset-up", 0, 23, 1, 9},
+	{"miner_evening_hour", "Planner Miner Evening Decision", "h", "mdi:weather-sunset-down", 0, 23, 1, 21},
+	{"b2_capacity", "Planner B2 Effective Capacity", "kWh", "mdi:battery-alert-variant", 1, 9.5, 0.25, 4.75},
+	{"car_capacity", "Planner Car Battery Capacity", "kWh", "mdi:car-battery", 10, 120, 1, 75},
+}
+
+func (s plannerSetting) id() string           { return plannerSettingPrefix + s.key }
+func (s plannerSetting) stateTopic() string   { return "homeassistant/number/" + s.id() + "/state" }
+func (s plannerSetting) commandTopic() string { return "powerctl/number/" + s.id() + "/set" }
+
+// plannerDurableEntries persists every planner setting like the other control
+// entities: the TOML file is the source of truth and seeds startup.
+func plannerDurableEntries() []durableEntry {
+	out := make([]durableEntry, len(plannerSettings))
+	for i, s := range plannerSettings {
+		out[i] = durableEntry{Key: s.id(), StateTopic: s.stateTopic(), Kind: kindFloat, Fallback: formatSetting(s.def)}
+	}
+	return out
+}
+
+func formatSetting(v float64) string { return fmt.Sprintf("%g", v) }
+
+// PlannerTopics returns the topics the planner reads beyond those other workers
+// already subscribe to.
+func PlannerTopics() []string {
+	topics := []string{
+		topicCarChargeLimit, topicCarPluggedIn, topicCarChargerPower, topicMinerLoad,
+		topicSolcastTomorrow, topicBattery3SOC, topicGridStatus, topicCarBatterySOC,
+		topicHouseLoadPower2, TopicSolcastDetailedForecast, TopicBattery2Energy,
+		PowerwallSOCTopic, TopicMinerWorkmode, TopicExpectingPowerCutsState,
+	}
+	for _, s := range plannerSettings {
+		topics = append(topics, s.stateTopic())
+	}
+	return topics
+}
+
+// plannerSnapshot is everything the planner reads from DisplayData at one moment.
+type plannerSnapshot struct {
+	settings         map[string]float64
+	b3SOC, pwSOC     float64
+	b2Wh             float64
+	carSOC, carLimit float64
+	carPluggedIn     bool
+	gridUp           bool
+	expectingCuts    bool
+	miner            planner.Miner
+	today, tomorrow  governor.ForecastPeriods
+	houseW, minerW   float64
+	carW             float64
+	b3CapacityWh     float64
+}
+
+func takePlannerSnapshot(d DisplayData, b3CapacityWh float64) plannerSnapshot {
+	s := plannerSnapshot{
+		settings:      map[string]float64{},
+		b3SOC:         d.GetFloat(topicBattery3SOC).Current,
+		pwSOC:         d.GetFloat(PowerwallSOCTopic).Current,
+		b2Wh:          d.GetFloat(TopicBattery2Energy).Current,
+		carSOC:        d.GetFloat(topicCarBatterySOC).Current,
+		carLimit:      d.GetFloat(topicCarChargeLimit).Current,
+		carPluggedIn:  d.GetBoolean(topicCarPluggedIn),
+		gridUp:        d.GetBoolean(topicGridStatus),
+		expectingCuts: d.GetBoolean(TopicExpectingPowerCutsState),
+		miner:         minerFromWorkmode(d.GetString(TopicMinerWorkmode)),
+		houseW:        d.GetFloat(topicHouseLoadPower2).Current,
+		minerW:        d.GetFloat(topicMinerLoad).Current,
+		carW:          d.GetFloat(topicCarChargerPower).Current,
+		b3CapacityWh:  b3CapacityWh,
+	}
+	for _, st := range plannerSettings {
+		s.settings[st.key] = d.GetFloat(st.stateTopic()).Current
+	}
+	s.today = forecastOrEmpty(d, TopicSolcastDetailedForecast)
+	s.tomorrow = forecastOrEmpty(d, topicSolcastTomorrow)
+	return s
+}
+
+// forecastOrEmpty parses a Solcast detailedForecast topic, treating a missing or
+// malformed one as no forecast rather than panicking the worker.
+func forecastOrEmpty(d DisplayData, topic string) governor.ForecastPeriods {
+	var f governor.ForecastPeriods
+	if err := json.Unmarshal([]byte(d.GetString(topic)), &f); err != nil {
+		return nil
+	}
+	return f
+}
+
+func minerFromWorkmode(mode string) planner.Miner {
+	switch mode {
+	case WorkmodeSuper, WorkmodeStandard:
+		return planner.MinerStandard
+	case WorkmodeEco:
+		return planner.MinerEco
+	default:
+		return planner.MinerOff
+	}
+}
+
+// plannerProblem is one solve's complete input.
+type plannerProblem struct {
+	params  planner.Params
+	weights planner.Weights
+	horizon []planner.PlanSlot
+	state   planner.State
+	miner   planner.Miner
+}
+
+// buildPlannerProblem turns a snapshot into a horizon from now to 06:00 the day
+// after tomorrow (the end of Solcast's forecast, plus the night after it).
+func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plannerProblem {
+	hours := plannerSlot.Hours()
+	p := planner.DefaultParams(hours)
+	p.B3CapacityWh = s.b3CapacityWh
+	p.B3FloorWh = 0.10 * s.b3CapacityWh
+	set := s.settings
+
+	start := now.Truncate(plannerSlot)
+	y, m, d := now.Local().Date()
+	end := time.Date(y, m, d+2, 6, 0, 0, 0, time.Local)
+	n := int(end.Sub(start) / plannerSlot)
+
+	periods := append(append(governor.ForecastPeriods{}, s.today...), s.tomorrow...)
+	outageUntil := time.Time{}
+	if !s.gridUp || s.expectingCuts {
+		outageUntil = now.Add(time.Duration(set["outage_hours"] * float64(time.Hour)))
+	}
+	morning, evening := int(set["miner_morning_hour"]), int(set["miner_evening_hour"])
+
+	h := make([]planner.PlanSlot, n)
+	b2Slots := make([]planner.B2Slot, n)
+	for i := range h {
+		t := start.Add(time.Duration(i) * plannerSlot)
+		siteKW := periods.GetCurrentGeneration(t)
+		load, ok := lp.Forecast(t, set["load_pessimism"])
+		if !ok {
+			load = plannerFallbackLoadW
+		}
+		lt := t.Local()
+		h[i] = planner.PlanSlot{
+			Start: t,
+			Slot: planner.Slot{
+				Solar1W:      siteKW * 1000 * solarMultiplier1,
+				Solar2W:      siteKW * 1000 * solarMultiplier2,
+				Solar34W:     siteKW * 1000 * solarMultiplier34,
+				BaseLoadW:    load,
+				CarPluggedIn: s.carPluggedIn,
+				GridDown:     t.Before(outageUntil),
+			},
+			ImportPrice:   ImportPrice(t),
+			ExportPrice:   ExportPrice(t),
+			MiningPrice:   ExportPrice(t) * set["mining_fraction"],
+			MinerDecision: lt.Minute() == 0 && (lt.Hour() == morning || lt.Hour() == evening),
+		}
+		b2Slots[i] = planner.B2Slot{Start: t, Solar5W: siteKW * 1000 * solarMultiplier5, Solar1W: h[i].Solar1W}
+	}
+
+	b2Cap := set["b2_capacity"] * 1000
+	b2Out, _ := planner.B2Trajectory(planner.DefaultB2Params(hours, b2Cap), min(s.b2Wh, b2Cap), b2Slots)
+	for i := range h {
+		h[i].B2W = b2Out[i]
+	}
+
+	carShort := 0.0
+	if s.carLimit > s.carSOC {
+		carShort = (s.carLimit - s.carSOC) / 100 * set["car_capacity"] * 1000
+	}
+
+	return plannerProblem{
+		params: p,
+		weights: planner.Weights{
+			CarValue:            set["car_value"],
+			PWWear:              set["pw2_wear"],
+			PWHighPen:           set["pw2_high_penalty"],
+			PWHighFrac:          plannerPWHighFrac,
+			Unserved:            plannerUnservedNZDkWh,
+			StorageTomorrow:     set["storage_tomorrow"],
+			StorageBeyond:       set["storage_beyond"],
+			TomorrowShortfallWh: dayAfterShortfall(h, end),
+			MinerTransition:     set["miner_transition"],
+			MinerHurdle:         set["miner_hurdle"],
+		},
+		horizon: h,
+		state: planner.State{
+			B3Wh:       s.b3SOC / 100 * s.b3CapacityWh,
+			PWWh:       s.pwSOC / 100 * p.PWCapacityWh,
+			CarShortWh: carShort,
+		},
+		miner: s.miner,
+	}
+}
+
+// dayAfterShortfall estimates how far the day after the horizon will fall short
+// of covering its own load from solar. Solcast doesn't reach that far, so the
+// last 24h of the horizon stand in for it.
+func dayAfterShortfall(h []planner.PlanSlot, end time.Time) float64 {
+	var load, solar float64
+	for _, x := range h {
+		if x.Start.Before(end.Add(-24 * time.Hour)) {
+			continue
+		}
+		load += x.BaseLoadW
+		solar += x.Solar1W + x.Solar2W + x.Solar34W + x.B2W
+	}
+	return max(0, load-solar) * plannerSlot.Hours()
+}
+
+// plannerWorker keeps the base-load profile up to date and plans on a fixed
+// cadence, solving off the main loop so a slow solve never stalls the readings.
+func plannerWorker(
+	ctx context.Context,
+	dataChan <-chan DisplayData,
+	sender *MQTTSender,
+	profilePath string,
+	b3CapacityWh float64,
+) {
+	log.Println("Planner worker started (shadow)")
+	lp := loadLoadProfile(profilePath)
+
+	type result struct {
+		plan    planner.Plan
+		took    time.Duration
+		problem plannerProblem
+	}
+	results := make(chan result, 1)
+	running := false
+	var latest *DisplayData
+	var nextRun time.Time
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case data := <-dataChan:
+			now := time.Now()
+			latest = &data
+			base := data.GetFloat(topicHouseLoadPower2).Current -
+				data.GetFloat(topicMinerLoad).Current -
+				data.GetFloat(topicCarChargerPower).Current
+			if lp.Add(now, max(0, base)) {
+				lp.save(profilePath)
+			}
+
+		case <-ticker.C:
+			now := time.Now()
+			if latest == nil || running || now.Before(nextRun) {
+				continue
+			}
+			nextRun = now.Truncate(plannerInterval).Add(plannerInterval)
+			problem := buildPlannerProblem(takePlannerSnapshot(*latest, b3CapacityWh), lp, now)
+			running = true
+			go func() {
+				start := time.Now()
+				plan := planner.Solve(problem.params, problem.weights, planner.DefaultGrid, problem.horizon, problem.state, problem.miner)
+				select {
+				case results <- result{plan: plan, took: time.Since(start), problem: problem}:
+				case <-ctx.Done():
+				}
+			}()
+
+		case r := <-results:
+			running = false
+			publishPlan(sender, r.plan, r.problem, r.took)
+
+		case <-ctx.Done():
+			log.Println("Planner worker stopped")
+			return
+		}
+	}
+}
+
+// actionLabel is a compact human label for an action.
+func actionLabel(a planner.Action) string {
+	label := a.Mode.String()
+	if a.Mode == planner.Charge {
+		label = fmt.Sprintf("Charge %.0fW", a.ChargeW)
+	}
+	if a.Car {
+		label += " +car"
+	}
+	if a.Miner != planner.MinerOff {
+		label += " miner " + a.Miner.String()
+	}
+	return label
+}
+
+// planReason explains the first slot's choice against the runner-up by the cost
+// terms that separate them most.
+func planReason(p planner.Plan) string {
+	c, r := p.Chosen, p.RunnerUp
+	terms := []struct {
+		name string
+		diff float64 // runner-up minus chosen: positive favours the choice
+	}{
+		{"import", r.Import - c.Import},
+		{"export", r.Export - c.Export},
+		{"car", r.Car - c.Car},
+		{"mining", r.Mining - c.Mining},
+		{"PW2 wear", r.PWWear - c.PWWear},
+		{"PW2 >95%", r.PWHigh - c.PWHigh},
+		{"unserved", r.Unserved - c.Unserved},
+		{"miner change", r.Miner - c.Miner},
+		{"later", r.Future - c.Future},
+	}
+	sort.Slice(terms, func(i, j int) bool { return math.Abs(terms[i].diff) > math.Abs(terms[j].diff) })
+	var parts []string
+	for _, t := range terms[:3] {
+		if math.Abs(t.diff) >= 0.005 {
+			parts = append(parts, fmt.Sprintf("%s %+.2f", t.name, t.diff))
+		}
+	}
+	return fmt.Sprintf("%s beats %s by $%.2f (%s)",
+		actionLabel(c.Action), actionLabel(r.Action), r.Total()-c.Total(), strings.Join(parts, ", "))
+}
+
+func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, took time.Duration) {
+	if len(p.Steps) == 0 {
+		return
+	}
+	state, _ := json.Marshal(map[string]string{
+		"mode":   actionLabel(p.Steps[0].Action),
+		"reason": planReason(p),
+	})
+
+	n := len(p.Steps)
+	modes, b3, pw := make([]string, n), make([]float64, n), make([]float64, n)
+	var imp, exp, cost float64
+	for i, st := range p.Steps {
+		modes[i] = actionLabel(st.Action)
+		b3[i] = math.Round(st.State.B3Wh/100) / 10
+		pw[i] = math.Round(st.State.PWWh/100) / 10
+		imp += st.Flows.ImportWh
+		exp += st.Flows.ExportWh
+		cost += st.Cost
+	}
+	attrs, _ := json.Marshal(map[string]any{
+		"start":         p.Steps[0].Start.Format(time.RFC3339),
+		"slot_minutes":  int(plannerSlot / time.Minute),
+		"mode":          modes,
+		"b3_kwh":        b3,
+		"pw2_kwh":       pw,
+		"import_kwh":    math.Round(imp) / 1000,
+		"export_kwh":    math.Round(exp) / 1000,
+		"cost_nzd":      math.Round(cost*100) / 100,
+		"car_short_kwh": math.Round(problem.state.CarShortWh/100) / 10,
+		"solve_ms":      took.Milliseconds(),
+	})
+	sender.Send(MQTTMessage{Topic: TopicPlannerAttributes, Payload: attrs, QoS: 0})
+	sender.Send(MQTTMessage{Topic: TopicPlannerState, Payload: state, QoS: 0})
+}

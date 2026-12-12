@@ -10,12 +10,11 @@ import (
 // Weights are the preferences the planner trades off, in dollars. They live in
 // HA so they can be tuned by watching the plan.
 type Weights struct {
-	CarValue    float64 // $/kWh into the car while it is short of target
-	MiningValue float64 // $/kWh the miner consumes
-	PWWear      float64 // $/kWh through PW2, charge and discharge
-	PWHighPen   float64 // $/kWh·h PW2 holds above PWHighFrac
-	PWHighFrac  float64
-	Unserved    float64 // $/kWh of load that goes dark; dwarfs everything else
+	CarValue   float64 // $/kWh into the car while it is short of target
+	PWWear     float64 // $/kWh through PW2, charge and discharge
+	PWHighPen  float64 // $/kWh·h PW2 holds above PWHighFrac
+	PWHighFrac float64
+	Unserved   float64 // $/kWh of load that goes dark; dwarfs everything else
 
 	// Stored energy left at the end of the horizon (B3 and PW2 above their
 	// floors) is worth StorageTomorrow per kWh up to TomorrowShortfallWh, and
@@ -34,6 +33,7 @@ type PlanSlot struct {
 	Slot
 	ImportPrice   float64 // $/kWh
 	ExportPrice   float64 // $/kWh
+	MiningPrice   float64 // $/kWh the miner earns; follows BTC/NZD, so per slot
 	MinerDecision bool    // the miner may change mode at the start of this slot
 }
 
@@ -62,9 +62,9 @@ type PlanStep struct {
 // dollars (positive = costs money). Future is the cost of the rest of the plan
 // from where this choice leaves the batteries.
 type Breakdown struct {
-	Action                                                   Action
+	Action                                                       Action
 	Import, Export, Car, Mining, PWWear, PWHigh, Unserved, Miner float64
-	Future                                                   float64
+	Future                                                       float64
 }
 
 // Total is the full cost of the choice.
@@ -240,7 +240,7 @@ func (s *solver) slotCost(x PlanSlot, st State, f Flows) Breakdown {
 		Import:   f.ImportWh / 1000 * x.ImportPrice,
 		Export:   -f.ExportWh / 1000 * x.ExportPrice,
 		Car:      -f.CarWh / 1000 * s.w.CarValue,
-		Mining:   -f.MinerWh / 1000 * s.w.MiningValue,
+		Mining:   -f.MinerWh / 1000 * x.MiningPrice,
 		PWWear:   (f.PWChargeWh + f.PWDischargeWh) / 1000 * s.w.PWWear,
 		PWHigh:   high * hours * s.w.PWHighPen,
 		Unserved: f.UnservedWh / 1000 * s.w.Unserved,

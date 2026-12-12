@@ -398,6 +398,7 @@ func main() {
 	haTopics = append(haTopics, LightsTopics()...)
 	haTopics = append(haTopics, LoungeACTopics()...)
 	haTopics = append(haTopics, SnapmakerCameraTopics()...)
+	haTopics = append(haTopics, PlannerTopics()...)
 
 	// Sort and dedupe HA topics list
 	slices.Sort(haTopics)
@@ -588,6 +589,13 @@ func main() {
 
 	SafeGo(ctx, cancel, "dynamic-inverter-control", func(ctx context.Context) {
 		dynamicInverterControl(ctx, dynamicInputChan, mqttSender, dynamicDebugChan)
+	})
+
+	// Launch the strategy planner (shadow: publishes its plan, controls nothing)
+	plannerChan := make(chan DisplayData, 10)
+	downstreamChans = append(downstreamChans, plannerChan)
+	SafeGo(ctx, cancel, "planner", func(ctx context.Context) {
+		plannerWorker(ctx, plannerChan, mqttSender, loadProfilePath(resolvedDataDir), battery3.CapacityKWh*1000)
 	})
 
 	// Launch debug aggregator (combines baseline + dynamic debug info for HA display)

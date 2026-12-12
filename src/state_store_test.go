@@ -44,6 +44,10 @@ func TestLoadStateSeeds_MissingFileUsesFallbacks(t *testing.T) {
 
 func TestSnapshotWriteLoadRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.toml")
+	floats := map[string]float64{TopicCarChargingBattery3CutoffState: 42}
+	for _, st := range plannerSettings {
+		floats[st.stateTopic()] = st.def
+	}
 	data := makeDisplayData(
 		map[string]bool{
 			TopicPowerctlEnabledState:            true,
@@ -52,7 +56,7 @@ func TestSnapshotWriteLoadRoundTrip(t *testing.T) {
 			TopicDynamicAutoState:                false,
 			TopicCarChargingEnabledState:         true,
 		},
-		map[string]float64{TopicCarChargingBattery3CutoffState: 42},
+		floats,
 		map[string]string{TopicPW2DischargeMode: PW2DischargeModeForceOff},
 	)
 
