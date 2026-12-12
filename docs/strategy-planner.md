@@ -50,8 +50,8 @@ hertz or amps; the fast layer never sees forecasts or prices.
 |---|---|
 | Charge (500–3500W in 500W steps) | charge at that rate, capped live to the surplus so PW2 never discharges and the grid never imports to feed B3 |
 | Idle | target 0 |
-| DischargeHalf | cover ½ the house gap |
-| DischargeMatch | cover the house gap (today's `houseLoadMax − generation`) |
+| DischargeHalf | cover ½ the house gap; with a surplus, absorb ½ of it |
+| DischargeMatch | cover the house gap (today's `houseLoadMax − generation`); with a surplus, absorb it all (overcast, batteries low: B3 carries the house and catches every break in the cloud) |
 | DischargeMax | max discharge |
 
 Plus `CarCharge bool` and `Miner` (Off 0W / Eco ~850W / Standard ~1350W).

@@ -190,9 +190,11 @@ func Step(p Params, s State, a Action, x Slot) (State, Flows) {
 	case Idle:
 		mp2 = 0
 	case DischargeHalf:
-		mp2 = -max(0, gap) / 2
+		// Two-sided: shares a surplus with PW2 as it shares a shortfall.
+		mp2 = -gap / 2
 	case DischargeMatch:
-		mp2 = -max(0, gap)
+		// Two-sided: soaks a surplus too, so PW2 and the grid stay near 0 both ways.
+		mp2 = -gap
 	case DischargeMax:
 		mp2 = -p.B3MaxDischargeW
 	case Exact:

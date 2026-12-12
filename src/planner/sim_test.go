@@ -31,6 +31,22 @@ func TestStep_NightMatchCoversTheGap(t *testing.T) {
 	assert.Zero(t, f.PWDischargeWh)
 }
 
+func TestStep_MatchAndHalfAbsorbASurplus(t *testing.T) {
+	p := lossless(DefaultParams(tenMin))
+	sun := Slot{Solar1W: 2000, B2W: 510, BaseLoadW: 1000} // a break in the cloud: 1510W spare
+	_, f := Step(p, half(p), Action{Mode: DischargeMatch}, sun)
+	assert.InDelta(t, 1510, f.MP2W, 1e-9, "Match soaks it all")
+	assert.Zero(t, f.PWChargeWh)
+	assert.Zero(t, f.ExportWh)
+
+	_, f = Step(p, half(p), Action{Mode: DischargeHalf}, sun)
+	assert.InDelta(t, 755, f.MP2W, 1e-9, "Half shares it with PW2")
+	assert.InDelta(t, 755*tenMin, f.PWChargeWh, 1e-9)
+
+	_, f = Step(p, half(p), Action{Mode: DischargeMatch}, Slot{Solar2W: 3000, BaseLoadW: 1000})
+	assert.Zero(t, f.MP2W, "never pulls house-side surplus through the cable")
+}
+
 func TestStep_IdleLeavesTheGapToPW2(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	_, f := Step(p, half(p), Action{Mode: Idle}, Slot{BaseLoadW: 1200})
