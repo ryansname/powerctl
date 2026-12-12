@@ -402,9 +402,11 @@ func (r *replanTrigger) planned(settings map[string]float64, now time.Time) {
 // cadence, and on the next reading after a setting changes, solving off the
 // main loop so a slow solve never stalls the readings. A changed setting is
 // planned from its command straight away rather than after the echo returns.
+// Each plan's first-slot action goes to the dynamic controller on actionOut.
 func plannerWorker(
 	ctx context.Context,
 	dataChan <-chan DisplayData,
+	actionOut chan<- plannerAction,
 	sender *MQTTSender,
 	profilePath string,
 	b3CapacityWh float64,
@@ -477,8 +479,13 @@ func plannerWorker(
 			if len(r.plan.Steps) > 0 {
 				a := r.plan.Steps[0].Action
 				lastAction = &a
+				select {
+				case actionOut <- newPlannerAction(a, r.plannedAt):
+				case <-ctx.Done():
+					return
+				}
 			}
-			publishPlan(sender, r.plan, r.problem, r.took, r.plannedAt)
+			publishPlan(sender, r.plan, r.problem, r.took)
 			maybePlan(time.Now()) // a setting may have changed mid-solve
 
 		case <-ctx.Done():
@@ -573,13 +580,7 @@ func minerReason(p planner.Plan, hurdle float64) string {
 		at, c.Action.Miner, diff, alt.Action.Miner, costTerms(alt, c, "stored"))
 }
 
-func publishPlan(
-	sender *MQTTSender,
-	p planner.Plan,
-	problem plannerProblem,
-	took time.Duration,
-	plannedAt time.Time,
-) {
+func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, took time.Duration) {
 	if len(p.Steps) == 0 {
 		return
 	}
@@ -622,6 +623,4 @@ func publishPlan(
 	})
 	sender.Send(MQTTMessage{Topic: TopicPlannerAttributes, Payload: attrs, QoS: 0})
 	sender.Send(MQTTMessage{Topic: TopicPlannerState, Payload: state, QoS: 0})
-	action, _ := json.Marshal(newPlannerAction(p.Steps[0].Action, plannedAt))
-	sender.Send(MQTTMessage{Topic: TopicPlannerAction, Payload: action, QoS: 0})
 }

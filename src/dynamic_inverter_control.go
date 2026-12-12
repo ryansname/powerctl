@@ -986,6 +986,7 @@ func calculateDynamicSetpoint(
 func dynamicInverterControl(
 	ctx context.Context,
 	inputChan <-chan DynamicInput,
+	planChan <-chan plannerAction,
 	sender *MQTTSender,
 	debugChan chan<- DynamicDebugInfo,
 ) {
@@ -1000,6 +1001,7 @@ func dynamicInverterControl(
 	}
 
 	var lastSetpoint float64
+	var plan plannerAction // the planner's latest action; zero (stale) until one arrives
 	var prevCarChargingActive bool
 	var carChargingActiveSeen bool
 	var prevCarChargingEnabled bool
@@ -1026,7 +1028,11 @@ func dynamicInverterControl(
 
 	for {
 		select {
+		case p := <-planChan:
+			plan = p
+
 		case input := <-inputChan:
+			input.Plan = plan
 			autoSetpoint, debug := calculateDynamicSetpoint(input, state, stepVoltageCap(input, state))
 			debug.Auto = input.DynamicAutoEnabled
 

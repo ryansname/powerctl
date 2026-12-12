@@ -82,7 +82,7 @@ func TestPlannerAction_Fresh(t *testing.T) {
 	assert.False(t, ok, "too old")
 	_, ok = (plannerAction{}).fresh(now)
 	assert.False(t, ok, "never planned")
-	a.Mode = "Exact"
+	a.Mode = planner.Exact
 	_, ok = a.fresh(now)
 	assert.False(t, ok, "not a mode the fast layer acts on")
 }

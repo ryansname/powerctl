@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/ryansname/powerctl/src/governor"
@@ -37,7 +36,6 @@ type DynamicInputConfig struct {
 	PowerhouseNetPowerTopic   string
 	ForecastRemainingTopic    string
 	DetailedForecastTopic     string
-	PlannerActionTopic        string
 	PlannerActiveTopic        string
 	Battery3CapacityWh        float64 // static config, not a topic
 	SolarMultiplier           float64 // static config, not a topic
@@ -86,7 +84,7 @@ type DynamicInput struct {
 	DetailedForecast    governor.ForecastPeriods
 	Battery3CapacityWh  float64 // static config
 	SolarMultiplier     float64 // static config; scales Solcast forecast to B3 arrays
-	Plan                plannerAction // the planner's current action (zero until one arrives)
+	Plan                plannerAction // set by the controller from the planner's channel, not DisplayData
 	PlannerActive       bool          // powerctl_planner_active: a fresh plan drives B3
 }
 
@@ -209,7 +207,6 @@ func (c DynamicInputConfig) Topics() []string {
 		c.PowerhouseNetPowerTopic,
 		c.ForecastRemainingTopic,
 		c.DetailedForecastTopic,
-		c.PlannerActionTopic,
 		c.PlannerActiveTopic,
 	}
 	topics = append(topics, c.Inverter1to9PowerTopics...)
@@ -225,10 +222,6 @@ func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInp
 
 	var forecast governor.ForecastPeriods
 	data.GetJSON(config.DetailedForecastTopic, &forecast)
-	// Not GetJSON, which panics: an unreadable plan is just stale, and the
-	// rule-based strategy runs.
-	var plan plannerAction
-	_ = json.Unmarshal([]byte(data.GetString(config.PlannerActionTopic)), &plan)
 
 	return DynamicInput{
 		HouseLoad:             data.GetFloat(config.HouseLoadTopic).Current,
@@ -265,7 +258,6 @@ func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInp
 		DetailedForecast:    forecast,
 		Battery3CapacityWh:  config.Battery3CapacityWh,
 		SolarMultiplier:     config.SolarMultiplier,
-		Plan:                plan,
 		PlannerActive:       data.GetBoolean(config.PlannerActiveTopic),
 	}
 }

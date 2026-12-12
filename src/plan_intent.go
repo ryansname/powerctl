@@ -8,10 +8,6 @@ import (
 )
 
 const (
-	// TopicPlannerAction carries the planner's first-slot action for the fast
-	// layer, as a plannerAction. Not retained: a restart replans within a reading.
-	TopicPlannerAction = "powerctl/planner/action"
-
 	// TopicPlannerActiveState is the powerctl_planner_active switch: on, a fresh
 	// plan drives B3; off (or stale), the rule-based strategy does.
 	TopicPlannerActiveState = "homeassistant/switch/powerctl_planner_active/state"
@@ -22,29 +18,17 @@ const (
 	plannerStaleAfter = 2 * plannerInterval
 )
 
-// plannerAction is the planner's choice for the current slot, as the fast layer
-// reads it. Car and Miner are published for display; only the Multiplus part is
-// acted on so far.
+// plannerAction is the planner's choice for the current slot, as the planner
+// worker hands it to the dynamic controller. Only the Multiplus part is acted on
+// so far; car and miner are not.
 type plannerAction struct {
-	Mode      string    `json:"mode"` // planner.Mode name: Fixed, Half or Match
-	SetW      float64   `json:"set_w"`
-	AbsorbW   float64   `json:"absorb_w"`
-	Car       bool      `json:"car"`
-	Miner     string    `json:"miner"`
-	Label     string    `json:"label"`
-	PlannedAt time.Time `json:"planned_at"`
+	planner.Action
+	Label     string
+	PlannedAt time.Time
 }
 
 func newPlannerAction(a planner.Action, plannedAt time.Time) plannerAction {
-	return plannerAction{
-		Mode:      a.Mode.String(),
-		SetW:      a.SetW,
-		AbsorbW:   a.AbsorbW,
-		Car:       a.Car,
-		Miner:     a.Miner.String(),
-		Label:     actionLabel(a),
-		PlannedAt: plannedAt,
-	}
+	return plannerAction{Action: a, Label: actionLabel(a), PlannedAt: plannedAt}
 }
 
 // fresh returns the action if it is recent enough to act on and names a mode
@@ -54,7 +38,7 @@ func (a plannerAction) fresh(now time.Time) (plannerAction, bool) {
 		return a, false
 	}
 	switch a.Mode {
-	case planner.Fixed.String(), planner.Half.String(), planner.Match.String():
+	case planner.Fixed, planner.Half, planner.Match:
 		return a, true
 	}
 	return a, false
@@ -74,7 +58,7 @@ func planIntent(plan plannerAction, input DynamicInput, state *DynamicInverterSt
 
 	var target float64
 	switch plan.Mode {
-	case planner.Fixed.String():
+	case planner.Fixed:
 		target = plan.SetW
 		if target > 0 {
 			target = min(target, max(0, -gap))
@@ -83,7 +67,7 @@ func planIntent(plan plannerAction, input DynamicInput, state *DynamicInverterSt
 		switch {
 		case gap <= 0:
 			target = min(plan.AbsorbW, -gap)
-		case plan.Mode == planner.Half.String():
+		case plan.Mode == planner.Half:
 			target = -gap / 2
 		default:
 			target = -gap

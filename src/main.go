@@ -590,15 +590,32 @@ func main() {
 		}
 	})
 
+	// Each new plan's first-slot action, planner → dynamic controller, which acts
+	// on it while powerctl_planner_active is on.
+	planActionChan := make(chan plannerAction, 1)
+
 	SafeGo(ctx, cancel, "dynamic-inverter-control", func(ctx context.Context) {
-		dynamicInverterControl(ctx, dynamicInputChan, mqttSender, dynamicDebugChan)
+		dynamicInverterControl(
+			ctx,
+			dynamicInputChan,
+			planActionChan,
+			mqttSender,
+			dynamicDebugChan,
+		)
 	})
 
-	// Launch the strategy planner (shadow: publishes its plan, controls nothing)
+	// Launch the strategy planner
 	plannerChan := make(chan DisplayData, 10)
 	downstreamChans = append(downstreamChans, plannerChan)
 	SafeGo(ctx, cancel, "planner", func(ctx context.Context) {
-		plannerWorker(ctx, plannerChan, mqttSender, loadProfilePath(resolvedDataDir), battery3.CapacityKWh*1000)
+		plannerWorker(
+			ctx,
+			plannerChan,
+			planActionChan,
+			mqttSender,
+			loadProfilePath(resolvedDataDir),
+			battery3.CapacityKWh*1000,
+		)
 	})
 
 	// Launch debug aggregator (combines baseline + dynamic debug info for HA display)

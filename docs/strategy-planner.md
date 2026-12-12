@@ -256,8 +256,7 @@ Prices come from the shared Octopus constants (`ImportPrice`, `ExportPrice`).
 - `sensor.powerctl_planner_reason`: slot 0 against Idle (or held, and what
   would have been better). `sensor.powerctl_planner_miner_reason`: the next
   miner decision against the best other mode.
-- `powerctl/planner/action`: slot 0's action as JSON (mode, set_w, absorb_w,
-  car, miner, label, planned_at) for the fast layer.
+- Slot 0's action goes to the dynamic controller on a channel (in-process).
 - Switch `powerctl_planner_active` (durable, starts off): off = shadow (plan
   published, the rules drive B3); on = a fresh plan drives B3. A plan older than
   20 min (two missed replans) falls back to the rules, shown in the debug table
