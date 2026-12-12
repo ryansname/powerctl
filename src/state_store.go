@@ -192,16 +192,19 @@ func writeStateFile(path string, values map[string]string) error {
 	return os.Rename(tmp, path) //nolint:gosec // paths from operator-set --data-dir/env, not untrusted input
 }
 
-// stateStoreWorker persists the durable control state to the TOML file and keeps
-// HA in sync. On a ~10s tick it snapshots the durable topics; if any changed it
-// rewrites the file atomically and republishes the changed state topics
-// (retain=false). The file is the cross-restart source of truth; the on-connect
-// and HA-birth restores read it back.
+// stateStoreWorker persists the durable control state to the TOML file. On a
+// ~10s tick it snapshots the durable topics and, if any changed, rewrites the
+// file atomically. The file is the cross-restart source of truth; the
+// on-connect and HA-birth restores read it back.
+//
+// It does not republish: every value it sees was read from that same state
+// topic, so republishing could only repeat it, and a snapshot taken before a
+// newer value arrived reverted live edits (a number stepped 0.16 → 0.10 snapped
+// back to an in-between 0.13).
 func stateStoreWorker(
 	ctx context.Context,
 	dataChan <-chan DisplayData,
 	path string,
-	sender *MQTTSender,
 ) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -245,18 +248,6 @@ func stateStoreWorker(
 			if err := writeStateFile(path, merged); err != nil {
 				log.Printf("state store: write %s failed: %v", path, err) //nolint:gosec // operator-set path
 				continue
-			}
-			// Republish only the changed control state so HA stays in sync.
-			for _, e := range durableTopics {
-				v, ok := current[e.Key]
-				if ok && lastWritten[e.Key] != v {
-					sender.Send(MQTTMessage{
-						Topic:   e.StateTopic,
-						Payload: []byte(v),
-						QoS:     1,
-						Retain:  false,
-					})
-				}
 			}
 			lastWritten = merged
 			log.Printf("state store: persisted control state to %s", path) //nolint:gosec // operator-set path

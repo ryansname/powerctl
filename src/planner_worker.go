@@ -119,8 +119,12 @@ var retiredPlannerSettings = []string{
 	"storage_tomorrow", "storage_beyond", "mining_fraction", "mining_export_multiplier", "load_pessimism",
 }
 
-func (s plannerSetting) id() string           { return plannerSettingPrefix + s.key }
-func (s plannerSetting) stateTopic() string   { return "homeassistant/number/" + s.id() + "/state" }
+func (s plannerSetting) id() string { return plannerSettingPrefix + s.key }
+
+// stateTopic is outside homeassistant/ so HA statestream, which republishes an
+// entity's state on homeassistant/number/<entity_id>/state, can never land on it:
+// where the entity_id matched, its copies raced powerctl's echoes.
+func (s plannerSetting) stateTopic() string   { return "powerctl/planner/settings/" + s.key + "/state" }
 func (s plannerSetting) commandTopic() string { return "powerctl/number/" + s.id() + "/set" }
 func (s plannerSetting) attributesTopic() string {
 	return "powerctl/planner/settings/" + s.key + "/attributes"

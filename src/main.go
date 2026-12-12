@@ -703,7 +703,7 @@ func main() {
 	stateStoreChan := make(chan DisplayData, 10)
 	downstreamChans = append(downstreamChans, stateStoreChan)
 	SafeGo(ctx, cancel, "state-store-worker", func(ctx context.Context) {
-		stateStoreWorker(ctx, stateStoreChan, stateFilePath, mqttSender)
+		stateStoreWorker(ctx, stateStoreChan, stateFilePath)
 	})
 
 	// Watch the HA birth message: when HA (re)connects it publishes "online",
