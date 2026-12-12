@@ -526,11 +526,16 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 
 	n := len(p.Steps)
 	modes, b3, pw := make([]string, n), make([]float64, n), make([]float64, n)
+	mp2, miner, car := make([]float64, n), make([]float64, n), make([]float64, n)
+	kw := func(w float64) float64 { return math.Round(w/100) / 10 }
 	var imp, exp, cost float64
 	for i, st := range p.Steps {
 		modes[i] = actionLabel(st.Action)
 		b3[i] = math.Round(st.State.B3Wh/100) / 10
 		pw[i] = math.Round(st.State.PWWh/100) / 10
+		mp2[i] = kw(st.Flows.MP2W) // + charging B3, − discharging
+		miner[i] = kw(st.Flows.MinerWh / plannerSlot.Hours())
+		car[i] = kw(st.Flows.CarWh / plannerSlot.Hours())
 		imp += st.Flows.ImportWh
 		exp += st.Flows.ExportWh
 		cost += st.Cost
@@ -541,6 +546,9 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 		"mode":          modes,
 		"b3_kwh":        b3,
 		"pw2_kwh":       pw,
+		"mp2_kw":        mp2,
+		"miner_kw":      miner,
+		"car_kw":        car,
 		"import_kwh":    math.Round(imp) / 1000,
 		"export_kwh":    math.Round(exp) / 1000,
 		"cost_nzd":      math.Round(cost*100) / 100,
