@@ -157,33 +157,36 @@ func TestBuildPlannerProblem_LoadBlendsFromNowToHistory(t *testing.T) {
 	assert.InDelta(t, 1000, pr.horizon[0].BaseLoadW, 1e-6, "0 uses history alone")
 }
 
-func TestReplanTrigger_PlansPromptlyOnceSettingsSettle(t *testing.T) {
+func TestReplanTrigger_PlansOnCadenceAndOnAnySettingChange(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 13, 2, 0, 0, time.Local)
 	base := map[string]float64{"car_value": 0.30}
 	var r replanTrigger
-	assert.True(t, r.due(t0), "first plan straight away")
+	assert.True(t, r.due(t0, base), "first plan straight away")
 	r.planned(base, t0)
-	r.observe(base, t0)
-	assert.False(t, r.due(t0.Add(time.Minute)), "nothing changed: wait for 13:10")
-	assert.True(t, r.due(time.Date(2026, 12, 14, 13, 10, 0, 0, time.Local)))
-
-	// Typed in over two seconds, then left alone.
-	r.observe(map[string]float64{"car_value": 0.3}, t0.Add(10*time.Second))
-	r.observe(map[string]float64{"car_value": 0.35}, t0.Add(11*time.Second))
-	r.observe(map[string]float64{"car_value": 0.35}, t0.Add(12*time.Second))
-	assert.False(t, r.due(t0.Add(13*time.Second)), "still settling")
-	assert.True(t, r.due(t0.Add(14*time.Second)))
-
-	r.planned(map[string]float64{"car_value": 0.35}, t0.Add(14*time.Second))
-	assert.False(t, r.due(t0.Add(20*time.Second)))
+	assert.False(t, r.due(t0.Add(time.Minute), base), "nothing changed: wait for 13:10")
+	assert.True(t, r.due(time.Date(2026, 12, 14, 13, 10, 0, 0, time.Local), base))
+	assert.True(t, r.due(t0.Add(time.Second), map[string]float64{"car_value": 0.35}), "a change plans at once")
 }
 
-func TestReplanTrigger_ChangedBackBeforeSettlingIsNoChange(t *testing.T) {
-	t0 := time.Date(2026, 12, 14, 13, 2, 0, 0, time.Local)
-	base := map[string]float64{"car_value": 0.30}
-	var r replanTrigger
-	r.planned(base, t0)
-	r.observe(map[string]float64{"car_value": 0.4}, t0.Add(time.Second))
-	r.observe(base, t0.Add(2*time.Second))
-	assert.False(t, r.due(t0.Add(time.Minute)))
+func TestEchoPlannerCommands_EchoesEachNewCommandOnce(t *testing.T) {
+	out := make(chan MQTTMessage, 10)
+	sender := NewMQTTSender(out)
+	st := plannerSettings[0]
+	data := makeDisplayData(nil, nil, map[string]string{st.commandTopic(): plannerCommandUnset})
+	last := map[string]float64{}
+
+	echoPlannerCommands(data, last, sender)
+	assert.Empty(t, out, "the startup seed is not a command")
+
+	data.TopicData[st.commandTopic()] = &FloatTopicData{Current: 0.42}
+	echoPlannerCommands(data, last, sender)
+	echoPlannerCommands(data, last, sender)
+	require.Len(t, out, 1, "echoed once")
+	msg := <-out
+	assert.Equal(t, st.stateTopic(), msg.Topic)
+	assert.Equal(t, "0.42", string(msg.Payload))
+
+	data.TopicData[st.commandTopic()] = &FloatTopicData{Current: 99}
+	echoPlannerCommands(data, last, sender)
+	assert.Equal(t, formatSetting(st.max), string((<-out).Payload), "clamped to the setting's range")
 }

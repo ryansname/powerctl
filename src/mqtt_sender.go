@@ -424,8 +424,10 @@ func (s *MQTTSender) createSelect(uniqueID, name, icon, stateTopic string, optio
 	return nil
 }
 
-// createNumber creates an optimistic HA number on the Powerctl Planner device. object_id
-// pins the entity_id (number.<uniqueID>) so its statestream topic is predictable.
+// createNumber creates an HA number on the Powerctl Planner device. It is not
+// optimistic: HA sends changes to commandTopic and shows whatever powerctl
+// echoes to stateTopic, so neither side depends on the entity_id (HA ignores
+// object_id and names the entity from its first registered name).
 func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stateTopic, attributesTopic string, minV, maxV, step float64) error {
 	type haDeviceConfig struct {
 		Identifiers  []string `json:"identifiers"`
@@ -463,7 +465,7 @@ func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stat
 		Step:          step,
 		Mode:          "box",
 		Icon:          icon,
-		Optimistic:    true,
+		Optimistic:    false,
 		Device: haDeviceConfig{
 			Identifiers:  []string{deviceIDPlanner},
 			Name:         deviceNamePlanner,

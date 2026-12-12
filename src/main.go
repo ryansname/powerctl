@@ -479,6 +479,9 @@ func main() {
 	for _, msg := range preSeededTopics {
 		msgChan <- msg
 	}
+	for _, msg := range PlannerCommandSeeds() {
+		msgChan <- msg
+	}
 
 	// Launch battery workers and collect downstream channels.
 	var downstreamChans []chan<- DisplayData

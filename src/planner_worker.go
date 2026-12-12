@@ -38,9 +38,6 @@ const (
 	plannerPWHighFrac     = 0.95
 	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
 	plannerLoadNowTau     = 10 * time.Minute
-	// plannerSettingsSettle is how long settings must stay put after a change
-	// before replanning, so typing a number in doesn't plan once per keystroke.
-	plannerSettingsSettle = 3 * time.Second
 )
 
 // Per-array multipliers on the single-site Solcast forecast: the 75th percentile
@@ -141,6 +138,38 @@ func plannerDurableEntries() []durableEntry {
 
 func formatSetting(v float64) string { return fmt.Sprintf("%g", v) }
 
+// plannerCommandUnset seeds each setting's command topic: HA only publishes
+// there when someone changes a value, so without a seed it would hold the
+// startup gate shut. It doesn't parse as a number, so it never echoes.
+const plannerCommandUnset = "none"
+
+// PlannerCommandSeeds returns the startup seeds for the settings' command topics.
+func PlannerCommandSeeds() []SensorMessage {
+	out := make([]SensorMessage, len(plannerSettings))
+	for i, st := range plannerSettings {
+		out[i] = SensorMessage{Topic: st.commandTopic(), Value: plannerCommandUnset}
+	}
+	return out
+}
+
+// echoPlannerCommands publishes each setting's newly commanded value (clamped to
+// its range) to its state topic, as a device would; the state store persists it
+// from there. last holds the values already echoed, by setting key.
+func echoPlannerCommands(d DisplayData, last map[string]float64, sender *MQTTSender) {
+	for _, st := range plannerSettings {
+		cmd, ok := d.TopicData[st.commandTopic()].(*FloatTopicData)
+		if !ok {
+			continue
+		}
+		if prev, seen := last[st.key]; seen && prev == clamp(cmd.Current, st.min, st.max) {
+			continue
+		}
+		v := clamp(cmd.Current, st.min, st.max)
+		last[st.key] = v
+		sender.Send(MQTTMessage{Topic: st.stateTopic(), Payload: []byte(formatSetting(v)), QoS: 1})
+	}
+}
+
 // PlannerTopics returns the topics the planner reads beyond those other workers
 // already subscribe to.
 func PlannerTopics() []string {
@@ -151,7 +180,7 @@ func PlannerTopics() []string {
 		PowerwallSOCTopic, TopicMinerWorkmode, TopicExpectingPowerCutsState,
 	}
 	for _, s := range plannerSettings {
-		topics = append(topics, s.stateTopic())
+		topics = append(topics, s.stateTopic(), s.commandTopic())
 	}
 	return topics
 }
@@ -347,41 +376,28 @@ func dayAfterShortfall(h []planner.PlanSlot, end time.Time) float64 {
 	return max(0, load-solar) * plannerSlot.Hours()
 }
 
-// replanTrigger decides when to plan: on the fixed cadence, and promptly once
-// the settings have changed from those the last plan used and then settled.
+// replanTrigger decides when to plan: on the fixed cadence, and as soon as the
+// settings differ from those the last plan used.
 type replanTrigger struct {
 	nextRun   time.Time
 	plannedOn map[string]float64 // settings the last plan used; nil before the first
-	seen      map[string]float64 // settings as last observed
-	changedAt time.Time          // when seen last changed while differing from plannedOn
 }
 
-// observe records the current settings.
-func (r *replanTrigger) observe(settings map[string]float64, now time.Time) {
-	if r.plannedOn != nil && !maps.Equal(settings, r.plannedOn) && !maps.Equal(settings, r.seen) {
-		r.changedAt = now
-	}
-	if maps.Equal(settings, r.plannedOn) {
-		r.changedAt = time.Time{} // changed back before it settled
-	}
-	r.seen = settings
-}
-
-// due reports whether a plan should start now.
-func (r *replanTrigger) due(now time.Time) bool {
-	settled := !r.changedAt.IsZero() && now.Sub(r.changedAt) >= plannerSettingsSettle
-	return !now.Before(r.nextRun) || settled
+// due reports whether a plan should start now with these settings.
+func (r *replanTrigger) due(now time.Time, settings map[string]float64) bool {
+	return r.plannedOn == nil || !now.Before(r.nextRun) || !maps.Equal(settings, r.plannedOn)
 }
 
 // planned records that a plan started now with these settings.
 func (r *replanTrigger) planned(settings map[string]float64, now time.Time) {
-	r.plannedOn, r.changedAt = settings, time.Time{}
+	r.plannedOn = settings
 	r.nextRun = now.Truncate(plannerInterval).Add(plannerInterval)
 }
 
 // plannerWorker keeps the base-load profile up to date and plans on a fixed
-// cadence, and promptly when a setting changes, solving off the main loop so a
-// slow solve never stalls the readings.
+// cadence, and on the next reading after a setting changes, solving off the
+// main loop so a slow solve never stalls the readings. A changed setting is
+// planned from its command straight away rather than after the echo returns.
 func plannerWorker(
 	ctx context.Context,
 	dataChan <-chan DisplayData,
@@ -389,7 +405,7 @@ func plannerWorker(
 	profilePath string,
 	b3CapacityWh float64,
 ) {
-	log.Println("worker started (shadow)")
+	log.Println("Planner worker started (shadow)")
 	lp := loadLoadProfile(profilePath)
 
 	type result struct {
@@ -403,9 +419,38 @@ func plannerWorker(
 	loadNow := governor.NewEMA(plannerLoadNowTau)
 	var latest *DisplayData
 	var trigger replanTrigger
+	echoed := map[string]float64{}
 
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	maybePlan := func(now time.Time) {
+		if latest == nil || running {
+			return
+		}
+		snap := takePlannerSnapshot(*latest, b3CapacityWh, loadNow.Value())
+		maps.Copy(snap.settings, echoed) // commands not yet back as state
+		if !trigger.due(now, snap.settings) {
+			return
+		}
+		trigger.planned(snap.settings, now)
+		problem := buildPlannerProblem(snap, lp, now)
+		prev := lastAction
+		running = true
+		go func() {
+			start := time.Now()
+			plan := planner.Solve(
+				problem.params,
+				problem.weights,
+				planner.DefaultGrid,
+				problem.horizon,
+				problem.state,
+				problem.miner,
+				prev,
+			)
+			select {
+			case results <- result{plan: plan, took: time.Since(start), problem: problem}:
+			case <-ctx.Done():
+			}
+		}()
+	}
 
 	for {
 		select {
@@ -419,34 +464,8 @@ func plannerWorker(
 			if lp.Add(now, max(0, base)) {
 				lp.save(profilePath)
 			}
-			trigger.observe(plannerSettingsFrom(data), now)
-
-		case <-ticker.C:
-			now := time.Now()
-			if latest == nil || running || !trigger.due(now) {
-				continue
-			}
-			snap := takePlannerSnapshot(*latest, b3CapacityWh, loadNow.Value())
-			trigger.planned(snap.settings, now)
-			problem := buildPlannerProblem(snap, lp, now)
-			prev := lastAction
-			running = true
-			go func() {
-				start := time.Now()
-				plan := planner.Solve(
-					problem.params,
-					problem.weights,
-					planner.DefaultGrid,
-					problem.horizon,
-					problem.state,
-					problem.miner,
-					prev,
-				)
-				select {
-				case results <- result{plan: plan, took: time.Since(start), problem: problem}:
-				case <-ctx.Done():
-				}
-			}()
+			echoPlannerCommands(data, echoed, sender)
+			maybePlan(now)
 
 		case r := <-results:
 			running = false
@@ -455,9 +474,10 @@ func plannerWorker(
 				lastAction = &a
 			}
 			publishPlan(sender, r.plan, r.problem, r.took)
+			maybePlan(time.Now()) // a setting may have changed mid-solve
 
 		case <-ctx.Done():
-			log.Println("worker stopped")
+			log.Println("Planner worker stopped")
 			return
 		}
 	}
