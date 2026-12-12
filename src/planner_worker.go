@@ -70,8 +70,12 @@ type plannerSetting struct {
 // PW2 wear and miner changes, minus the value of energy still stored when the
 // plan ends. Most settings are the prices in that sum; the margins only break
 // near-ties. Starting values keep the stated priorities: stored energy that's
-// needed (0.40) > car (0.30) > selling (0.14–0.24) > mining (0.07, half the
-// base export price).
+// needed (0.40) > car (0.30) > selling (0.14–0.24) > mining (0.09).
+//
+// Mining's starting value is from 2026's FPPS payouts, which held at
+// 6.06e-5 BTC per (TH/s·day) × T of difficulty to within ±0.4% all year. On
+// Standard (82 TH/s at 1,360W) at 145T difficulty that is 1.05e-6 BTC/kWh, or
+// $0.09/kWh at NZD 87k per BTC. It halves with the 2028 block-reward halving.
 var plannerSettings = []plannerSetting{
 	{"car_value", "Car Charging Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30,
 		"What a kWh into the car is worth while it is below its charge limit. Above the export price, surplus goes to the car before being sold."},
@@ -83,7 +87,7 @@ var plannerSettings = []plannerSetting{
 		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
 	{"pw2_high_penalty", "PW2 Above 95% Cost", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02,
 		"Cost per kWh held above 95% per hour, to keep room in the Powerwall for absorbing surplus if the grid drops."},
-	{"mining_value", "Mining Value", unitNZDPerKWh, "mdi:bitcoin", 0, 1, 0.01, 0.07,
+	{"mining_value", "Mining Value", unitNZDPerKWh, "mdi:bitcoin", 0, 1, 0.01, 0.09,
 		"What a kWh into the miner earns; it follows BTC/NZD, so update it as that moves. Below the export price the miner only runs on energy that can't be sold."},
 	{"miner_transition", "Miner Change Cost", unitNZD, "mdi:thermometer-alert", 0, 5, 0.1, 0.5,
 		"Charged each time the miner changes mode, for thermal cycling: the full amount for Off to Standard, less for smaller steps."},
