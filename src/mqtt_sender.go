@@ -32,6 +32,8 @@ const (
 	deviceIDPowerctl         = "powerctl"
 	deviceIDWaterTanks       = "water_tanks"
 	deviceNameWaterTanks     = "Water Tanks"
+	deviceIDPlanner          = "powerctl_planner"
+	deviceNamePlanner        = "Powerctl Planner"
 	stateClassMeasurement    = "measurement"
 	valueTemplateJSONValue   = "{{ value_json.value }}"
 	haServiceValueKey        = "value"
@@ -422,7 +424,7 @@ func (s *MQTTSender) createSelect(uniqueID, name, icon, stateTopic string, optio
 	return nil
 }
 
-// createNumber creates an optimistic HA number on the Powerctl device. object_id
+// createNumber creates an optimistic HA number on the Powerctl Planner device. object_id
 // pins the entity_id (number.<uniqueID>) so its statestream topic is predictable.
 func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stateTopic string, minV, maxV, step float64) error {
 	type haDeviceConfig struct {
@@ -461,8 +463,8 @@ func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stat
 		Icon:          icon,
 		Optimistic:    true,
 		Device: haDeviceConfig{
-			Identifiers:  []string{deviceIDPowerctl},
-			Name:         deviceNamePowerctl,
+			Identifiers:  []string{deviceIDPlanner},
+			Name:         deviceNamePlanner,
 			Manufacturer: deviceManufacturerCustom,
 		},
 	})
@@ -473,7 +475,7 @@ func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stat
 	return nil
 }
 
-// createTextSensor creates a text sensor on the Powerctl device reading jsonKey
+// createTextSensor creates a text sensor on the Powerctl Planner device reading jsonKey
 // from stateTopic, optionally with JSON attributes. It expires to unavailable
 // if powerctl stops publishing.
 func (s *MQTTSender) createTextSensor(uniqueID, name, icon, stateTopic, jsonKey, attributesTopic string) error {
@@ -505,8 +507,8 @@ func (s *MQTTSender) createTextSensor(uniqueID, name, icon, stateTopic, jsonKey,
 		ExpireAfter:         60 * 30,
 		Icon:                icon,
 		Device: haDeviceConfig{
-			Identifiers:  []string{deviceIDPowerctl},
-			Name:         deviceNamePowerctl,
+			Identifiers:  []string{deviceIDPlanner},
+			Name:         deviceNamePlanner,
 			Manufacturer: deviceManufacturerCustom,
 		},
 	})
@@ -524,10 +526,10 @@ func (s *MQTTSender) CreatePlannerEntities() error {
 			return err
 		}
 	}
-	if err := s.createTextSensor("powerctl_planner_mode", "Planner Mode", "mdi:strategy", TopicPlannerState, "mode", TopicPlannerAttributes); err != nil {
+	if err := s.createTextSensor("powerctl_planner_mode", "Mode", "mdi:strategy", TopicPlannerState, "mode", TopicPlannerAttributes); err != nil {
 		return err
 	}
-	return s.createTextSensor("powerctl_planner_reason", "Planner Reason", "mdi:head-question", TopicPlannerState, "reason", "")
+	return s.createTextSensor("powerctl_planner_reason", "Reason", "mdi:head-question", TopicPlannerState, "reason", "")
 }
 
 // CreatePowerctlSwitch creates the powerctl_enabled switch via MQTT discovery

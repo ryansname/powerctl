@@ -52,8 +52,9 @@ const (
 
 const unitNZDPerKWh = "NZD/kWh"
 
-// plannerSetting is a planner weight or setting exposed as an HA number and
-// persisted with the other control state.
+// plannerSetting is a planner weight or setting exposed as an HA number on the
+// Powerctl Planner device (so names omit "Planner") and persisted with the other
+// control state.
 type plannerSetting struct {
 	key, name, unit, icon string
 	min, max, step, def   float64
@@ -63,20 +64,20 @@ type plannerSetting struct {
 // (0.30) > selling (0.14–0.24) > mining (half the export price). Storage beyond
 // tomorrow's need sits between selling at peak and off-peak.
 var plannerSettings = []plannerSetting{
-	{"car_value", "Planner Car Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30},
-	{"storage_tomorrow", "Planner Storage Value Tomorrow", unitNZDPerKWh, "mdi:battery-clock", 0, 1, 0.01, 0.40},
-	{"storage_beyond", "Planner Storage Value Beyond", unitNZDPerKWh, "mdi:battery-plus", 0, 1, 0.01, 0.20},
-	{"pw2_wear", "Planner PW2 Wear", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05},
-	{"pw2_high_penalty", "Planner PW2 Above 95% Penalty", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02},
-	{"mining_fraction", "Planner Mining Value Fraction Of Export", "x", "mdi:bitcoin", 0, 2, 0.05, 0.5},
-	{"miner_transition", "Planner Miner Transition Cost", "NZD", "mdi:thermometer-alert", 0, 5, 0.1, 0.5},
-	{"miner_hurdle", "Planner Miner Hurdle", "NZD", "mdi:pickaxe", 0, 5, 0.1, 0.5},
-	{"load_pessimism", "Planner Load Pessimism", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75},
-	{"outage_hours", "Planner Assumed Outage", "h", "mdi:transmission-tower-off", 1, 24, 1, 6},
-	{"miner_morning_hour", "Planner Miner Morning Decision", "h", "mdi:weather-sunset-up", 0, 23, 1, 9},
-	{"miner_evening_hour", "Planner Miner Evening Decision", "h", "mdi:weather-sunset-down", 0, 23, 1, 21},
-	{"b2_capacity", "Planner B2 Effective Capacity", "kWh", "mdi:battery-alert-variant", 1, 9.5, 0.25, 4.75},
-	{"car_capacity", "Planner Car Battery Capacity", "kWh", "mdi:car-battery", 10, 120, 1, 75},
+	{"car_value", "Car Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30},
+	{"storage_tomorrow", "Storage Value Tomorrow", unitNZDPerKWh, "mdi:battery-clock", 0, 1, 0.01, 0.40},
+	{"storage_beyond", "Storage Value Beyond", unitNZDPerKWh, "mdi:battery-plus", 0, 1, 0.01, 0.20},
+	{"pw2_wear", "PW2 Wear", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05},
+	{"pw2_high_penalty", "PW2 Above 95% Penalty", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02},
+	{"mining_fraction", "Mining Value Fraction Of Export", "x", "mdi:bitcoin", 0, 2, 0.05, 0.5},
+	{"miner_transition", "Miner Transition Cost", "NZD", "mdi:thermometer-alert", 0, 5, 0.1, 0.5},
+	{"miner_hurdle", "Miner Hurdle", "NZD", "mdi:pickaxe", 0, 5, 0.1, 0.5},
+	{"load_pessimism", "Load Pessimism", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75},
+	{"outage_hours", "Assumed Outage", "h", "mdi:transmission-tower-off", 1, 24, 1, 6},
+	{"miner_morning_hour", "Miner Morning Decision", "h", "mdi:weather-sunset-up", 0, 23, 1, 9},
+	{"miner_evening_hour", "Miner Evening Decision", "h", "mdi:weather-sunset-down", 0, 23, 1, 21},
+	{"b2_capacity", "B2 Effective Capacity", "kWh", "mdi:battery-alert-variant", 1, 9.5, 0.25, 4.75},
+	{"car_capacity", "Car Battery Capacity", "kWh", "mdi:car-battery", 10, 120, 1, 75},
 }
 
 func (s plannerSetting) id() string           { return plannerSettingPrefix + s.key }
@@ -289,7 +290,7 @@ func plannerWorker(
 	profilePath string,
 	b3CapacityWh float64,
 ) {
-	log.Println("Planner worker started (shadow)")
+	log.Println("worker started (shadow)")
 	lp := loadLoadProfile(profilePath)
 
 	type result struct {
@@ -339,7 +340,7 @@ func plannerWorker(
 			publishPlan(sender, r.plan, r.problem, r.took)
 
 		case <-ctx.Done():
-			log.Println("Planner worker stopped")
+			log.Println("worker stopped")
 			return
 		}
 	}
