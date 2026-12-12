@@ -57,36 +57,64 @@ const (
 
 // plannerSetting is a planner weight or setting exposed as an HA number on the
 // Powerctl Planner device (so names omit "Planner") and persisted with the other
-// control state.
+// control state. HA numbers have no description field, so desc is published as
+// an attribute and shows in the entity's more-info dialog.
 type plannerSetting struct {
 	key, name, unit, icon string
 	min, max, step, def   float64
+	desc                  string
 }
 
-// Starting values keep the stated priorities: storage for tomorrow (0.40) > car
-// (0.30) > selling (0.14–0.24) > mining (half the export price). Storage beyond
-// tomorrow's need sits between selling at peak and off-peak.
+// The planner minimises the total dollars over the plan: import paid, minus
+// export earned, minus the value of energy put into the car and the miner, plus
+// PW2 wear and miner changes, minus the value of energy still stored when the
+// plan ends. Most settings are the prices in that sum; the margins only break
+// near-ties. Starting values keep the stated priorities: stored energy that's
+// needed (0.40) > car (0.30) > selling (0.14–0.24) > mining (half the export
+// price).
 var plannerSettings = []plannerSetting{
-	{"car_value", "Car Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30},
-	{"storage_tomorrow", "Storage Value Tomorrow", unitNZDPerKWh, "mdi:battery-clock", 0, 1, 0.01, 0.40},
-	{"storage_beyond", "Storage Value Beyond", unitNZDPerKWh, "mdi:battery-plus", 0, 1, 0.01, 0.20},
-	{"pw2_wear", "PW2 Wear", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05},
-	{"pw2_high_penalty", "PW2 Above 95% Penalty", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02},
-	{"mining_fraction", "Mining Value Fraction Of Export", "x", "mdi:bitcoin", 0, 2, 0.05, 0.5},
-	{"miner_transition", "Miner Transition Cost", unitNZD, "mdi:thermometer-alert", 0, 5, 0.1, 0.5},
-	{"miner_hurdle", "Miner Hurdle", unitNZD, "mdi:pickaxe", 0, 5, 0.1, 0.5},
-	{"hold_margin", "Hold Margin", unitNZD, "mdi:pin", 0, 1, 0.01, 0.05},
-	{"load_pessimism", "Load Pessimism", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75},
-	{"outage_hours", "Assumed Outage", "h", "mdi:transmission-tower-off", 1, 24, 1, 6},
-	{"miner_morning_hour", "Miner Morning Decision", "h", "mdi:weather-sunset-up", 0, 23, 1, 9},
-	{"miner_evening_hour", "Miner Evening Decision", "h", "mdi:weather-sunset-down", 0, 23, 1, 21},
-	{"b2_capacity", "B2 Effective Capacity", "kWh", "mdi:battery-alert-variant", 1, 9.5, 0.25, 4.75},
-	{"car_capacity", "Car Battery Capacity", "kWh", "mdi:car-battery", 10, 120, 1, 75},
+	{"car_value", "Car Charging Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30,
+		"What a kWh into the car is worth while it is below its charge limit. Above the export price, surplus goes to the car before being sold."},
+	{"storage_needed", "Stored Energy Value Needed", unitNZDPerKWh, "mdi:battery-clock", 0, 1, 0.01, 0.40,
+		"What a kWh left in B3 and PW2 when the plan ends (06:00 the day after tomorrow) is worth, up to what that next day is expected to fall short of covering from its own solar. Higher keeps more in reserve."},
+	{"storage_surplus", "Stored Energy Value Surplus", unitNZDPerKWh, "mdi:battery-plus", 0, 1, 0.01, 0.20,
+		"What each kWh left stored at the end of the plan is worth beyond that expected shortfall. Below an export price, the planner would rather sell it."},
+	{"pw2_wear", "PW2 Wear Cost", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05,
+		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
+	{"pw2_high_penalty", "PW2 Above 95% Cost", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02,
+		"Cost per kWh held above 95% per hour, to keep room in the Powerwall for absorbing surplus if the grid drops."},
+	{"mining_export_multiplier", "Mining Value Times Export Price", "x", "mdi:bitcoin", 0, 2, 0.05, 0.5,
+		"What a kWh into the miner is worth, as a multiple of the export price at the time: 0.5 is half the export price. Below 1, the miner only runs on energy that can't be sold."},
+	{"miner_transition", "Miner Change Cost", unitNZD, "mdi:thermometer-alert", 0, 5, 0.1, 0.5,
+		"Charged each time the miner changes mode, for thermal cycling: the full amount for Off to Standard, less for smaller steps."},
+	{"miner_hurdle", "Miner Start Margin", unitNZD, "mdi:pickaxe", 0, 5, 0.1, 0.5,
+		"At a decision point the miner only runs if the plan with it running beats the plan with it off by at least this much. A marginal call means off."},
+	{"hold_margin", "Plan Hold Margin", unitNZD, "mdi:pin", 0, 1, 0.01, 0.05,
+		"The previous plan's choice for now is kept unless the new best beats it by at least this much, so near-ties don't flip every 10 minutes."},
+	{"load_percentile", "Load Forecast Percentile", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75,
+		"For each 10-minute slot, which percentile of the last 28 days' house load (excluding miner and car; weekdays and weekends apart) to plan for. 50 is a typical day; higher plans for a busier house and keeps more in reserve."},
+	{"outage_hours", "Assumed Outage Length", "h", "mdi:transmission-tower-off", 1, 24, 1, 6,
+		"While the grid is down, or Expecting Power Cuts is on, plan as if the grid stays down for this long from now."},
+	{"miner_morning_hour", "Miner Morning Decision Hour", "h", "mdi:weather-sunset-up", 0, 23, 1, 9,
+		"Hour of the morning decision point, the only time besides the evening one the miner may change mode (an outage stops it at once)."},
+	{"miner_evening_hour", "Miner Evening Decision Hour", "h", "mdi:weather-sunset-down", 0, 23, 1, 21,
+		"Hour of the evening decision point."},
+	{"b2_capacity", "B2 Effective Capacity", "kWh", "mdi:battery-alert-variant", 1, 9.5, 0.25, 4.75,
+		"What Battery 2 really holds (a bad cell has taken part of its 9.5 kWh). Used to predict when B2 fills and overflows."},
+	{"car_capacity", "Car Battery Capacity", "kWh", "mdi:car-battery", 10, 120, 1, 75,
+		"Turns the car's charge percentage into kWh still wanted."},
 }
+
+// retiredPlannerSettings are setting keys since renamed; their HA entities are
+// deleted on announce.
+var retiredPlannerSettings = []string{"storage_tomorrow", "storage_beyond", "mining_fraction", "load_pessimism"}
 
 func (s plannerSetting) id() string           { return plannerSettingPrefix + s.key }
 func (s plannerSetting) stateTopic() string   { return "homeassistant/number/" + s.id() + "/state" }
 func (s plannerSetting) commandTopic() string { return "powerctl/number/" + s.id() + "/set" }
+func (s plannerSetting) attributesTopic() string {
+	return "powerctl/planner/settings/" + s.key + "/attributes"
+}
 
 // plannerDurableEntries persists every planner setting like the other control
 // entities: the TOML file is the source of truth and seeds startup.
@@ -212,7 +240,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	for i := range h {
 		t := start.Add(time.Duration(i) * plannerSlot)
 		siteKW := periods.GetCurrentGeneration(t)
-		load, ok := lp.Forecast(t, set["load_pessimism"])
+		load, ok := lp.Forecast(t, set["load_percentile"])
 		if !ok {
 			load = plannerFallbackLoadW
 		}
@@ -229,7 +257,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			},
 			ImportPrice:   ImportPrice(t),
 			ExportPrice:   ExportPrice(t),
-			MiningPrice:   ExportPrice(t) * set["mining_fraction"],
+			MiningPrice:   ExportPrice(t) * set["mining_export_multiplier"],
 			MinerDecision: lt.Minute() == 0 && (lt.Hour() == morning || lt.Hour() == evening),
 		}
 		b2Slots[i] = planner.B2Slot{Start: t, Solar5W: siteKW * 1000 * solarMultiplier5, Solar1W: h[i].Solar1W}
@@ -254,8 +282,8 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			PWHighPen:           set["pw2_high_penalty"],
 			PWHighFrac:          plannerPWHighFrac,
 			Unserved:            plannerUnservedNZDkWh,
-			StorageTomorrow:     set["storage_tomorrow"],
-			StorageBeyond:       set["storage_beyond"],
+			StorageTomorrow:     set["storage_needed"],
+			StorageBeyond:       set["storage_surplus"],
 			TomorrowShortfallWh: dayAfterShortfall(h, end),
 			MinerTransition:     set["miner_transition"],
 			MinerHurdle:         set["miner_hurdle"],

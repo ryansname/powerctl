@@ -426,7 +426,7 @@ func (s *MQTTSender) createSelect(uniqueID, name, icon, stateTopic string, optio
 
 // createNumber creates an optimistic HA number on the Powerctl Planner device. object_id
 // pins the entity_id (number.<uniqueID>) so its statestream topic is predictable.
-func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stateTopic string, minV, maxV, step float64) error {
+func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stateTopic, attributesTopic string, minV, maxV, step float64) error {
 	type haDeviceConfig struct {
 		Identifiers  []string `json:"identifiers"`
 		Name         string   `json:"name"`
@@ -439,6 +439,7 @@ func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stat
 		ObjectId      string         `json:"object_id"`
 		CommandTopic  string         `json:"command_topic"`
 		StateTopic    string         `json:"state_topic"`
+		AttrTopic     string         `json:"json_attributes_topic,omitempty"`
 		UnitOfMeasure string         `json:"unit_of_measurement,omitempty"`
 		Min           float64        `json:"min"`
 		Max           float64        `json:"max"`
@@ -455,6 +456,7 @@ func (s *MQTTSender) createNumber(uniqueID, name, unit, icon, commandTopic, stat
 		ObjectId:      uniqueID,
 		CommandTopic:  commandTopic,
 		StateTopic:    stateTopic,
+		AttrTopic:     attributesTopic,
 		UnitOfMeasure: unit,
 		Min:           minV,
 		Max:           maxV,
@@ -521,10 +523,19 @@ func (s *MQTTSender) createTextSensor(uniqueID, name, icon, stateTopic, jsonKey,
 
 // CreatePlannerEntities creates the planner's settings and its shadow-plan sensors.
 func (s *MQTTSender) CreatePlannerEntities() error {
+	for _, key := range retiredPlannerSettings {
+		s.Send(MQTTMessage{Topic: "homeassistant/number/" + plannerSettingPrefix + key + "/config", Payload: []byte{}, QoS: 2, Retain: true})
+	}
 	for _, st := range plannerSettings {
-		if err := s.createNumber(st.id(), st.name, st.unit, st.icon, st.commandTopic(), st.stateTopic(), st.min, st.max, st.step); err != nil {
+		err := s.createNumber(st.id(), st.name, st.unit, st.icon, st.commandTopic(), st.stateTopic(), st.attributesTopic(), st.min, st.max, st.step)
+		if err != nil {
 			return err
 		}
+		attrs, err := json.Marshal(map[string]string{"description": st.desc})
+		if err != nil {
+			return err
+		}
+		s.Send(MQTTMessage{Topic: st.attributesTopic(), Payload: attrs, QoS: 1, Retain: true})
 	}
 	if err := s.createTextSensor("powerctl_planner_mode", "Mode", "mdi:strategy", TopicPlannerState, "mode", TopicPlannerAttributes); err != nil {
 		return err

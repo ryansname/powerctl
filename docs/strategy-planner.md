@@ -93,10 +93,10 @@ car off, miner holds its current mode — roughly today's default behaviour.
   today is subscribed now). P50 only, scaled per array by
   static multipliers in config (as `SolarMultiplier` does for B3 today) —
   Solar 1 and 2 (house/powerhouse AC), Solar 3+4 (B3 DC), Solar 5 (B2). The
-  115% target hack goes; any caution comes from the load pessimism weight.
+  115% target hack goes; any caution comes from the load forecast percentile.
 - **House load**: base profile per 10-min slot × weekday/weekend, stored as
   percentiles, from history with controlled loads (car, miner) subtracted.
-  Planner uses the percentile set by the "load pessimism" weight. Later: AC
+  Planner uses the percentile set by the load forecast percentile. Later: AC
   term from forecast temperature if residuals show it.
 - **Findings (2026-12-12, HA history 14 Aug – 11 Dec):**
   - `home_sweet_home_load_power_2` includes the miner (`miner1_cur_load`,
@@ -107,10 +107,10 @@ car off, miner holds its current mode — roughly today's default behaviour.
     daytime 19%; "same as yesterday" is 17–26%.
   - It under-predicts by ~5% because base load has risen steadily, 16 → 30
     kWh/day from Aug to Dec; the 28-day P75 covered only 62–70% of days, so the
-    pessimism setting must sit above its nominal percentile. The lounge AC
+    load forecast percentile must sit above its nominal value. The lounge AC
     explains ~3 kWh/day of the rise; the other ~9 kWh/day is likely seasonal
     (powerhouse fan ~100W in daylight, pool pump ~100W × 12h, unmetered AC
-    units). A slow seasonal drift is handled by the rolling window + pessimism;
+    units). A slow seasonal drift is handled by the rolling window + load forecast percentile;
     add a temperature term only if hot days show up as misses.
   - The miner averages 11–21 kWh/day, comparable to the base load.
 
@@ -204,24 +204,34 @@ Unserved load dominates the cost, so a planned outage keeps the house lit
 before anything else. The fast layer's outage behaviour (frequency limits,
 B2 generation cap) is unchanged.
 
-## 7. Weights (HA `input_number`s, powerctl-owned, durable in `state.toml`)
+## 7. Settings (HA numbers on the Powerctl Planner device, durable in `state.toml`)
 
-| Weight | Unit |
-|---|---|
-| Import price night / offpeak / peak | $/kWh |
-| Export price (+ rebate window uplift) | $/kWh |
-| Car value (below target) | $/kWh |
-| Car target | kWh or % |
-| Storage value up to tomorrow's shortfall / beyond | $/kWh |
-| Mining value | $/kWh |
-| PW2 wear | $/kWh charged + discharged |
-| PW2 above-95% penalty | $/kWh·slot |
-| Load pessimism | percentile |
-| Assumed outage length | hours || Miner decision times (morning, evening) | time of day |
-| Miner hurdle (margin the miner must win by) | $ |
-| Miner transition cost (per full Off↔Standard swing; smaller swings pro rata by watts) | $ |
+The planner minimises total dollars over the plan:
 
-Tariff band boundaries already exist (`CurrentTariff`, `InRebateWindow`).
+    import paid − export earned − car value − mining value
+      + PW2 wear + PW2 above-95% + miner changes − value of energy stored at the end
+
+Most settings are prices in that sum; the two margins only break near-ties.
+Each number carries this description as a `description` attribute.
+
+| Setting | Unit | Meaning |
+|---|---|---|
+| Car Charging Value | $/kWh | Worth of a kWh into the car while below its charge limit |
+| Stored Energy Value Needed | $/kWh | Worth of energy left at the plan's end (06:00 day 3), up to day 3's expected shortfall |
+| Stored Energy Value Surplus | $/kWh | Worth of stored energy beyond that shortfall |
+| PW2 Wear Cost | $/kWh | Per kWh in or out of PW2; makes B3 go first |
+| PW2 Above 95% Cost | $/kWh·h | Keeps PW2 room to absorb surplus if the grid drops |
+| Mining Value Times Export Price | × | Mining worth as a multiple of the export price then (0.5 = half) |
+| Miner Change Cost | $ | Per miner mode change, pro rata by watts |
+| Miner Start Margin | $ | Miner runs at a decision point only if it wins by this |
+| Plan Hold Margin | $ | Previous choice kept unless beaten by this |
+| Load Forecast Percentile | % | Which percentile of the last 28 days' base load to plan for |
+| Assumed Outage Length | h | How long a current/expected outage is planned to last |
+| Miner Morning / Evening Decision Hour | h | The miner's two daily decision points |
+| B2 Effective Capacity | kWh | What B2 really holds |
+| Car Battery Capacity | kWh | Converts car % to kWh |
+
+Prices come from the shared Octopus constants (`ImportPrice`, `ExportPrice`).
 
 ## 8. Publishing
 
