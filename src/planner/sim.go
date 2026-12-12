@@ -102,9 +102,13 @@ func DefaultParams(slotHours float64) Params {
 		CableOhms:       0.77,
 		CableVolts:      240,
 		SiteLossW:       56,
-		ExportLimitW:    5500,
-		CarRateW:        16 * 240,
-		MinerW:          [3]float64{0, 850, 1350},
+		// Not a set limit: the Primo's grid-voltage power reduction throttles Solar 2,
+		// and it starts anywhere from ~3kW to ~5kW export depending on the grid.
+		// ~5kW is where export tops out (p99 5.19kW over 60 days), so it's optimistic
+		// on high-voltage days.
+		ExportLimitW: 5000,
+		CarRateW:     16 * 240,
+		MinerW:       [3]float64{0, 850, 1350},
 	}
 }
 

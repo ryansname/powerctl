@@ -60,7 +60,7 @@ func TestStep_ExportCappedThenCurtailed(t *testing.T) {
 	s.PWWh = p.PWCapacityWh
 	_, f := Step(p, s, Action{Mode: Idle}, Slot{Solar2W: 7000, BaseLoadW: 500})
 	assert.InDelta(t, p.ExportLimitW*tenMin, f.ExportWh, 1e-9)
-	assert.InDelta(t, 1000*tenMin, f.CurtailedWh, 1e-9)
+	assert.InDelta(t, (6500-p.ExportLimitW)*tenMin, f.CurtailedWh, 1e-9) // 7000 solar − 500 load
 }
 
 func TestStep_ExportCapBacksOffDischargeFirst(t *testing.T) {
@@ -69,7 +69,7 @@ func TestStep_ExportCapBacksOffDischargeFirst(t *testing.T) {
 	s.PWWh = p.PWCapacityWh
 	_, f := Step(p, s, Action{Mode: DischargeMax}, Slot{Solar2W: 5000, BaseLoadW: 500})
 	assert.InDelta(t, p.ExportLimitW*tenMin, f.ExportWh, 1e-9)
-	assert.InDelta(t, -1000, f.MP2W, 1e-9)
+	assert.InDelta(t, -(p.ExportLimitW - 4500), f.MP2W, 1e-9) // 5000 solar − 500 load leaves this much room
 	assert.Zero(t, f.CurtailedWh)
 }
 
