@@ -182,6 +182,15 @@ tomorrow).
   shortfall, × a lower value beyond it (between car and sell).
 - Output: mode per slot, projected SOC curves, and for slot 0 the cost of the
   chosen mode vs the runner-up, broken down by term.
+- Built (`Solve` in `src/planner/plan.go`): the value function is solved
+  backward over the grid, then the plan is rolled forward from the actual state,
+  choosing each slot afresh rather than snapping to grid points. The worst case
+  (48h, car plugged in) takes 1.9s on 8 cores. Halving the grid steps changes
+  total cost by 0.3% and leaves end states the same, but flips ~30% of slots
+  between near-equal choices (e.g. adjacent charge levels). Only slot 0 is
+  executed, but consecutive replans could flap between near-ties; if that shows
+  up in shadow mode, prefer the previous mode unless the alternative wins by a
+  small margin.
 
 ### Grid down
 
