@@ -185,7 +185,7 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
   in Go, much less after pruning. No
   sliding/coarse horizon needed; add it only if profiling says so.
 - Slot cost: `import×price − export×price − car_kWh×car_value
-  − miner_kWh×mining_value + PW2_kWh×wear + max(0, PW2−95%)×penalty
+  − miner_kWh×mining_value + PW2_kWh×wear + max(0, PW2−95%)×penalty (grid-down slots only)
   + miner_transition_cost`.
   Floors are infeasible; unserved load costs far more than anything else. The
   current miner mode is read from live state.
@@ -237,7 +237,6 @@ Each number carries this description as a `description` attribute.
 |---|---|---|
 | Car Charging Value | $/kWh | Worth of a kWh into the car while below its charge limit |
 | PW2 Wear Cost | $/kWh | Per kWh in or out of PW2; makes B3 go first |
-| PW2 Above 95% Cost | $/kWh·h | Keeps PW2 room to absorb surplus if the grid drops |
 | Mining Value | $/kWh | What a kWh into the miner earns; follows BTC/NZD |
 | Miner Change Cost | $ | Per miner mode change, pro rata by watts |
 | Miner Start Margin | $ | Miner runs at a decision point only if it wins by this |

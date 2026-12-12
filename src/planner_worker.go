@@ -37,6 +37,10 @@ const (
 	plannerSettingPrefix  = "powerctl_planner_"
 	plannerUnservedNZDkWh = 10.0 // keeping the lights on beats everything
 	plannerPWHighFrac     = 0.95
+	// plannerPWHighPen keeps PW2 below 95% while the grid is down or assumed
+	// down (expecting power cuts): about $0.50 an hour at 100%. The alternatives
+	// then are charging B3 or curtailing, both nearly free, so it always wins.
+	plannerPWHighPen = 0.50 / ((1 - plannerPWHighFrac) * 13.5)
 	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
 	plannerLoadNowTau     = 10 * time.Minute
 )
@@ -84,8 +88,6 @@ var plannerSettings = []plannerSetting{
 		"What a kWh into the car is worth while it is below its charge limit. Above the export price, surplus goes to the car before being sold."},
 	{"pw2_wear", "PW2 Wear Cost", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05,
 		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
-	{"pw2_high_penalty", "PW2 Above 95% Cost", unitNZDPerKWh, "mdi:battery-arrow-up", 0, 0.5, 0.01, 0.02,
-		"Cost per kWh held above 95% per hour, to keep room in the Powerwall for absorbing surplus if the grid drops."},
 	{"mining_value", "Mining Value", unitNZDPerKWh, "mdi:bitcoin", 0, 1, 0.01, 0.09,
 		"What a kWh into the miner earns; it follows BTC/NZD, so update it as that moves. Below the export price the miner only runs on energy that can't be sold."},
 	{"miner_transition", "Miner Change Cost", unitNZD, "mdi:thermometer-alert", 0, 5, 0.1, 0.5,
@@ -115,6 +117,7 @@ var plannerSettings = []plannerSetting{
 var retiredPlannerSettings = []string{
 	"storage_tomorrow", "storage_beyond", "mining_fraction", "mining_export_multiplier", "load_pessimism",
 	"storage_needed", "storage_surplus", // the horizon now runs far enough that the end value doesn't steer it
+	"pw2_high_penalty", // built in, and only while the grid is down or assumed down
 }
 
 func (s plannerSetting) id() string { return plannerSettingPrefix + s.key }
@@ -348,7 +351,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 		weights: planner.Weights{
 			CarValue:            set["car_value"],
 			PWWear:              set["pw2_wear"],
-			PWHighPen:           set["pw2_high_penalty"],
+			PWHighPen:           plannerPWHighPen,
 			PWHighFrac:          plannerPWHighFrac,
 			Unserved:            plannerUnservedNZDkWh,
 			StorageValue:        exportBaseNZD, // what's left at the end could at least be sold
