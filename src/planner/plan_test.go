@@ -169,6 +169,22 @@ func TestSolve_NeverHoldsAChoiceThatIsNoLongerAllowed(t *testing.T) {
 	assert.False(t, plan.Steps[0].Action.Car)
 }
 
+func TestSolve_SoaksSolar1IntoB3RatherThanThrottle(t *testing.T) {
+	p := DefaultParams(tenMin)
+	// PW2 full and 6.5kW spare: 1.5kW over the export ceiling would be throttled.
+	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar1W, x.Solar2W, x.BaseLoadW = 3000, 4000, 500 })
+	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh}
+	w := testWeights()
+	w.StorageBeyond = 0.12 // stored energy is worth less than selling it, but more than throwing it away
+	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
+
+	for _, st := range plan.Steps {
+		assert.Equal(t, Charge, st.Action.Mode)
+		assert.GreaterOrEqual(t, st.Flows.MP2W, 1500.0-1e-6, "charges at least what would be throttled")
+		assert.InDelta(t, 0, st.Flows.CurtailedWh, 1e-6)
+	}
+}
+
 // A full 48h horizon with the car plugged in: the worst case the replanning
 // interval has to cover.
 func BenchmarkSolve48h(b *testing.B) {
