@@ -76,6 +76,7 @@ func plannerTestSnapshot() plannerSnapshot {
 		carPluggedIn: true,
 		gridUp:       true,
 		b3CapacityWh: 43500,
+		loadNowW:     plannerFallbackLoadW, // matches the empty profile: no blend
 	}
 }
 
@@ -138,4 +139,20 @@ func TestPlanReason_SaysPlainlyWhenMarginal(t *testing.T) {
 	plan.Chosen, plan.RunnerUp = planner.Breakdown{Action: idle, Future: 0.03}, planner.Breakdown{Action: charge}
 	assert.Equal(t, "Idle miner Standard (holding: Charge 1000W miner Standard would be only $0.03 better, under the $0.05 margin)",
 		planReason(plan, 0.05))
+}
+
+func TestBuildPlannerProblem_LoadBlendsFromNowToHistory(t *testing.T) {
+	snap := plannerTestSnapshot()
+	snap.loadNowW = 2500 // AC running; history (empty profile) says 1000W
+	now := time.Date(2026, 12, 14, 22, 0, 0, 0, time.Local)
+	pr := buildPlannerProblem(snap, newLoadProfile(), now)
+
+	assert.InDelta(t, 2500, pr.horizon[0].BaseLoadW, 1e-6)
+	assert.InDelta(t, 1750, pr.horizon[9].BaseLoadW, 1e-6, "halfway through the 3h blend")
+	assert.InDelta(t, 1000, pr.horizon[18].BaseLoadW, 1e-6, "back on history after 3h")
+	assert.InDelta(t, 1000, pr.horizon[30].BaseLoadW, 1e-6)
+
+	snap.settings["load_blend_hours"] = 0
+	pr = buildPlannerProblem(snap, newLoadProfile(), now)
+	assert.InDelta(t, 1000, pr.horizon[0].BaseLoadW, 1e-6, "0 uses history alone")
 }

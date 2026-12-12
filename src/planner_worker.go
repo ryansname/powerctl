@@ -36,6 +36,7 @@ const (
 	plannerUnservedNZDkWh = 10.0 // keeping the lights on beats everything
 	plannerPWHighFrac     = 0.95
 	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
+	plannerLoadNowTau     = 10 * time.Minute
 )
 
 // Per-array multipliers on the single-site Solcast forecast: the 75th percentile
@@ -97,6 +98,8 @@ var plannerSettings = []plannerSetting{
 		"The previous plan's choice for now is kept unless the new best beats it by at least this much, so near-ties don't flip every 10 minutes."},
 	{"load_percentile", "Load Forecast Percentile", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75,
 		"For each 10-minute slot, which percentile of the last 28 days' house load (excluding miner and car; weekdays and weekends apart) to plan for. 50 is a typical day; higher plans for a busier house and keeps more in reserve."},
+	{"load_blend_hours", "Current Load Blend Hours", "h", "mdi:chart-timeline-variant", 0, 12, 0.5, 3,
+		"The load forecast starts at what the house is drawing now (10-minute average) and moves in a straight line to the historical forecast over this many hours, so an all-night AC or a quiet evening is planned for. 0 uses the history alone."},
 	{"outage_hours", "Assumed Outage Length", "h", "mdi:transmission-tower-off", 1, 24, 1, 6,
 		"While the grid is down, or Expecting Power Cuts is on, plan as if the grid stays down for this long from now."},
 	{"miner_morning_hour", "Miner Morning Decision Hour", "h", "mdi:weather-sunset-up", 0, 23, 1, 9,
@@ -163,9 +166,10 @@ type plannerSnapshot struct {
 	houseW, minerW   float64
 	carW             float64
 	b3CapacityWh     float64
+	loadNowW         float64 // base load, 10-min average; the start of the load forecast
 }
 
-func takePlannerSnapshot(d DisplayData, b3CapacityWh float64) plannerSnapshot {
+func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerSnapshot {
 	s := plannerSnapshot{
 		settings:      map[string]float64{},
 		b3SOC:         d.GetFloat(topicBattery3SOC).Current,
@@ -181,6 +185,7 @@ func takePlannerSnapshot(d DisplayData, b3CapacityWh float64) plannerSnapshot {
 		minerW:        d.GetFloat(topicMinerLoad).Current,
 		carW:          d.GetFloat(topicCarChargerPower).Current,
 		b3CapacityWh:  b3CapacityWh,
+		loadNowW:      loadNowW,
 	}
 	for _, st := range plannerSettings {
 		s.settings[st.key] = d.GetFloat(st.stateTopic()).Current
@@ -241,14 +246,26 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	}
 	morning, evening := int(set["miner_morning_hour"]), int(set["miner_evening_hour"])
 
+	historical := func(t time.Time) float64 {
+		if w, ok := lp.Forecast(t, set["load_percentile"]); ok {
+			return w
+		}
+		return plannerFallbackLoadW
+	}
+	// Load starts at what the house is drawing now and moves in a straight line
+	// to the historical forecast over load_blend_hours: whether tonight is an
+	// all-night-AC night is better told by now than by the last 28 days.
+	loadOffset := s.loadNowW - historical(start)
+	blendHours := set["load_blend_hours"]
+
 	h := make([]planner.PlanSlot, n)
 	b2Slots := make([]planner.B2Slot, n)
 	for i := range h {
 		t := start.Add(time.Duration(i) * plannerSlot)
 		siteKW := periods.GetCurrentGeneration(t)
-		load, ok := lp.Forecast(t, set["load_percentile"])
-		if !ok {
-			load = plannerFallbackLoadW
+		load := historical(t)
+		if blendHours > 0 {
+			load = max(0, load+loadOffset*max(0, 1-t.Sub(start).Hours()/blendHours))
 		}
 		lt := t.Local()
 		h[i] = planner.PlanSlot{
@@ -340,6 +357,7 @@ func plannerWorker(
 	results := make(chan result, 1)
 	running := false
 	var lastAction *planner.Action // the previous plan's first-slot choice, held when marginal
+	loadNow := governor.NewEMA(plannerLoadNowTau)
 	var latest *DisplayData
 	var nextRun time.Time
 
@@ -354,6 +372,7 @@ func plannerWorker(
 			base := data.GetFloat(topicHouseLoadPower2).Current -
 				data.GetFloat(topicMinerLoad).Current -
 				data.GetFloat(topicCarChargerPower).Current
+			loadNow.Update(max(0, base))
 			if lp.Add(now, max(0, base)) {
 				lp.save(profilePath)
 			}
@@ -364,7 +383,7 @@ func plannerWorker(
 				continue
 			}
 			nextRun = now.Truncate(plannerInterval).Add(plannerInterval)
-			problem := buildPlannerProblem(takePlannerSnapshot(*latest, b3CapacityWh), lp, now)
+			problem := buildPlannerProblem(takePlannerSnapshot(*latest, b3CapacityWh, loadNow.Value()), lp, now)
 			prev := lastAction
 			running = true
 			go func() {

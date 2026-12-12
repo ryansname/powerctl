@@ -226,6 +226,7 @@ Each number carries this description as a `description` attribute.
 | Miner Start Margin | $ | Miner runs at a decision point only if it wins by this |
 | Plan Hold Margin | $ | Previous choice kept unless beaten by this |
 | Load Forecast Percentile | % | Which percentile of the last 28 days' base load to plan for |
+| Current Load Blend Hours | h | Forecast starts at current base load and moves linearly to history over this long |
 | Assumed Outage Length | h | How long a current/expected outage is planned to last |
 | Miner Morning / Evening Decision Hour | h | The miner's two daily decision points |
 | B2 Effective Capacity | kWh | What B2 really holds |
