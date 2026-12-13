@@ -41,9 +41,9 @@ const (
 	// grid still up: entering an outage above 95% is rocky (lights flicker as PW2
 	// fights more inverter capacity than it can absorb). Once off-grid PW2
 	// curtails fine, so it doesn't apply then. About $0.50 an hour at 100%.
-	plannerPWHighPen = 0.50 / ((1 - plannerPWHighFrac) * 13.5)
-	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
-	plannerLoadNowTau     = 10 * time.Minute
+	plannerPWHighPen     = 0.50 / ((1 - plannerPWHighFrac) * 13.5)
+	plannerFallbackLoadW = 1000.0 // before the profile has any history for a slot
+	plannerLoadNowTau    = 10 * time.Minute
 )
 
 // Per-array multipliers on the single-site Solcast forecast: the 75th percentile
@@ -96,7 +96,9 @@ var plannerSettings = []plannerSetting{
 	{"miner_hurdle", "Miner Start Margin", unitNZD, "mdi:pickaxe", 0, 5, 0.1, 0.5,
 		"At a decision point the miner only runs if the plan with it running beats the plan with it off by at least this much. A marginal call means off."},
 	{"hold_margin", "Plan Hold Margin", unitNZD, "mdi:pin", 0, 1, 0.01, 0.05,
-		"The previous plan's choice for now is kept unless the new best beats it by at least this much, so near-ties don't flip every 10 minutes."},
+		"What B3 is doing is kept unless a change beats it by at least this much: now against the previous plan, and each later slot against the one before, so near-ties don't flicker. Moving to Half or Match is always free."},
+	{"car_stop", "Car Stop Cost", unitNZD, "mdi:car-off", 0, 5, 0.05, 0.25,
+		"Charged for stopping the car while it's plugged in and short of its limit, so it charges in runs. Stopping when full is free, and so is the first stop of a car that started by itself."},
 	{"load_percentile", "Load Forecast Percentile", "%", "mdi:home-lightning-bolt", 50, 95, 5, 75,
 		"For each 10-minute slot, which percentile of the last 28 days' house load (excluding miner and car; weekdays and weekends apart) to plan for. 50 is a typical day; higher plans for a busier house and keeps more in reserve."},
 	{"load_blend_hours", "Current Load Blend Hours", "h", "mdi:chart-timeline-variant", 0, 12, 0.5, 3,
@@ -350,15 +352,16 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	return plannerProblem{
 		params: p,
 		weights: planner.Weights{
-			CarValue:            set["car_value"],
-			PWWear:              set["pw2_wear"],
-			PWHighPen:           outageRiskPWHighPen(s),
-			PWHighFrac:          plannerPWHighFrac,
-			Unserved:            plannerUnservedNZDkWh,
-			StorageValue:        exportBaseNZD, // what's left at the end could at least be sold
-			MinerTransition:     set["miner_transition"],
-			MinerHurdle:         set["miner_hurdle"],
-			HoldMargin:          set["hold_margin"],
+			CarValue:        set["car_value"],
+			CarStop:         set["car_stop"],
+			PWWear:          set["pw2_wear"],
+			PWHighPen:       outageRiskPWHighPen(s),
+			PWHighFrac:      plannerPWHighFrac,
+			Unserved:        plannerUnservedNZDkWh,
+			StorageValue:    exportBaseNZD, // what's left at the end could at least be sold
+			MinerTransition: set["miner_transition"],
+			MinerHurdle:     set["miner_hurdle"],
+			HoldMargin:      set["hold_margin"],
 		},
 		horizon: h,
 		state: planner.State{
@@ -510,8 +513,8 @@ func actionLabel(a planner.Action) string {
 	default:
 		label = "Idle"
 	}
-	if a.Car {
-		label += " +car"
+	if a.Car != planner.CarOff {
+		label += " +car " + a.Car.String()
 	}
 	if a.Miner != planner.MinerOff {
 		label += " miner " + a.Miner.String()
@@ -535,6 +538,7 @@ func whatAltWouldDo(alt, chosen planner.Breakdown, altLabel string, future [2]st
 		{alt.PWHigh - chosen.PWHigh, "save %s keeping PW2 under 95%%", "add %s holding PW2 over 95%%"},
 		{alt.Unserved - chosen.Unserved, "leave %s less load unserved", "leave %s of load unserved"},
 		{alt.Miner - chosen.Miner, "save %s of miner changes", "add %s of miner changes"},
+		{alt.CarStop - chosen.CarStop, "save %s of stopping the car early", "add %s stopping the car early"},
 		{alt.Future - chosen.Future, future[0], future[1]},
 	}
 	sort.SliceStable(terms, func(i, j int) bool { return math.Abs(terms[i].diff) > math.Abs(terms[j].diff) })

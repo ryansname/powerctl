@@ -3,6 +3,7 @@ package planner
 import (
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -10,8 +11,12 @@ import (
 // Weights are the preferences the planner trades off, in dollars. They live in
 // HA so they can be tuned by watching the plan.
 type Weights struct {
-	CarValue   float64 // $/kWh into the car while it is short of target
-	PWWear     float64 // $/kWh through PW2, charge and discharge
+	CarValue float64 // $/kWh into the car while it is short of target
+	// CarStop is charged for stopping the car while it's plugged in and still
+	// short, so it charges in runs rather than flickering. Stopping when it's
+	// full, or when it's unplugged, is free.
+	CarStop float64
+	PWWear  float64 // $/kWh through PW2, charge and discharge
 	// PWHighPen is $/kWh·h PW2 holds above PWHighFrac, in every slot. The
 	// caller sets it only while an outage could start: going off-grid above 95%
 	// is rocky, as PW2 fights more inverter capacity than it can absorb.
@@ -27,9 +32,11 @@ type Weights struct {
 	MinerTransition float64 // $ per full Off↔Standard swing, pro rata by watts
 	MinerHurdle     float64 // $ the miner must win by at a decision point
 
-	// HoldMargin is how much better than the previous plan's choice the new best
-	// must be to replace it for the first slot. Near-ties otherwise flip the
-	// choice from one replan to the next.
+	// HoldMargin is how much better than carrying on the new best must be to
+	// change what B3 is doing: in the first slot against the previous plan's
+	// choice, and in each later slot against the slot before. Near-ties
+	// otherwise flip the choice from slot to slot and replan to replan. Moving to
+	// Half or Match is free: they follow the load anyway.
 	HoldMargin float64
 }
 
@@ -69,14 +76,14 @@ type PlanStep struct {
 // dollars (positive = costs money). Future is the cost of the rest of the plan
 // from where this choice leaves the batteries.
 type Breakdown struct {
-	Action                                                       Action
-	Import, Export, Car, Mining, PWWear, PWHigh, Unserved, Miner float64
-	Future                                                       float64
+	Action                                                                Action
+	Import, Export, Car, Mining, PWWear, PWHigh, Unserved, Miner, CarStop float64
+	Future                                                                float64
 }
 
 // Total is the full cost of the choice.
 func (b Breakdown) Total() float64 {
-	return b.Import + b.Export + b.Car + b.Mining + b.PWWear + b.PWHigh + b.Unserved + b.Miner + b.Future
+	return b.Import + b.Export + b.Car + b.Mining + b.PWWear + b.PWHigh + b.Unserved + b.Miner + b.CarStop + b.Future
 }
 
 // Plan is the planner's output. Chosen is the first slot's choice and Idle the
@@ -108,37 +115,59 @@ type solver struct {
 	b3  []float64 // grid axes, Wh
 	pw  []float64
 	car []float64
+	// carStates is 2 when the car could charge in the horizon (whether it's
+	// charging is then part of the state, so a stop can be priced), else 1.
+	carStates int
 	// v[t] is the minimum cost from the start of slot t to the end of the
 	// horizon, for every grid state; v[len(h)] is minus the terminal value.
 	v [][]float64
 }
 
-func (s *solver) idx(b, p, c int, m Miner) int {
-	return ((b*len(s.pw)+p)*len(s.car)+c)*3 + int(m)
+// running is what carries between slots besides the batteries: the miner's
+// mode and whether the car is charging.
+type running struct {
+	miner Miner
+	car   bool
+}
+
+// after is what is running once a is taken.
+func after(a Action) running { return running{a.Miner, a.Car != CarOff} }
+
+func (s *solver) idx(b, p, c int, r running) int {
+	on := 0
+	if r.car && s.carStates > 1 {
+		on = 1
+	}
+	return (((b*len(s.pw)+p)*len(s.car)+c)*s.carStates+on)*3 + int(r.miner)
 }
 
 // Solve plans the horizon from s0 with the miner currently in miner0, by
-// backward dynamic programming over (B3, PW2, car shortfall, miner mode), then
-// rolls the plan forward from the actual state. prev is the previous plan's
-// first-slot choice (nil if none), kept unless beaten by w.HoldMargin.
+// backward dynamic programming over (B3, PW2, car shortfall, car charging,
+// miner mode), then rolls the plan forward from the actual state. prev is the
+// previous plan's first-slot choice (nil if none), kept unless beaten by
+// w.HoldMargin. The car counts as charging only if prev had it on, so a car
+// that started by itself gets one free stop.
 func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, prev *Action) Plan {
 	s := &solver{
-		p:   p,
-		w:   w,
-		h:   h,
-		b3:  axis(p.B3FloorWh, p.B3CapacityWh, g.B3StepWh),
-		pw:  axis(p.PWFloorWh, p.PWCapacityWh, g.PWStepWh),
-		car: carAxis(s0.CarShortWh, g.CarLevels),
+		p:         p,
+		w:         w,
+		h:         h,
+		b3:        axis(p.B3FloorWh, p.B3CapacityWh, g.B3StepWh),
+		pw:        axis(p.PWFloorWh, p.PWCapacityWh, g.PWStepWh),
+		car:       carAxis(s0.CarShortWh, g.CarLevels),
+		carStates: 1,
 	}
-	n := len(s.b3) * len(s.pw) * len(s.car) * 3
+	if s0.CarShortWh > 0 && slices.ContainsFunc(h, func(x PlanSlot) bool { return x.CarPluggedIn }) {
+		s.carStates = 2
+	}
+	n := len(s.b3) * len(s.pw) * len(s.car) * s.carStates * 3
 	s.v = make([][]float64, len(h)+1)
 	s.v[len(h)] = make([]float64, n)
 	for b := range s.b3 {
 		for q := range s.pw {
+			end := -s.terminal(State{B3Wh: s.b3[b], PWWh: s.pw[q]})
 			for c := range s.car {
-				for m := MinerOff; m <= MinerStandard; m++ {
-					s.v[len(h)][s.idx(b, q, c, m)] = -s.terminal(State{B3Wh: s.b3[b], PWWh: s.pw[q]})
-				}
+				s.eachRunning(func(r running) { s.v[len(h)][s.idx(b, q, c, r)] = end })
 			}
 		}
 	}
@@ -146,7 +175,16 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 		s.v[t] = make([]float64, n)
 		s.sweep(t)
 	}
-	return s.rollForward(s0, miner0, prev)
+	return s.rollForward(s0, running{miner0, prev != nil && prev.Car != CarOff}, prev)
+}
+
+// eachRunning calls f for every miner mode and, where it matters, car state.
+func (s *solver) eachRunning(f func(running)) {
+	for m := MinerOff; m <= MinerStandard; m++ {
+		for on := range s.carStates {
+			f(running{m, on == 1})
+		}
+	}
 }
 
 // sweep fills v[t] from v[t+1], spreading the B3 rows across CPUs.
@@ -166,8 +204,7 @@ func (s *solver) sweep(t int) {
 					for c := range s.car {
 						st := State{B3Wh: s.b3[b], PWWh: s.pw[q], CarShortWh: s.car[c]}
 						for m := MinerOff; m <= MinerStandard; m++ {
-							best, _ := s.best(t, st, m)
-							s.v[t][s.idx(b, q, c, m)] = best.Total()
+							s.sweepState(t, st, m, s.v[t][s.idx(b, q, c, running{m, false}):])
 						}
 					}
 				}
@@ -177,35 +214,85 @@ func (s *solver) sweep(t int) {
 	wg.Wait()
 }
 
-// best returns the best choice for slot t from state st with the miner in m,
-// and the best for each miner mode it could move to (+Inf where it can't).
-// Scores carry the miner hurdle; the Breakdowns don't.
-func (s *solver) best(t int, st State, m Miner) (best Breakdown, byMiner [3]scored) {
+// sweepState sets v for st with the miner in m: out[0] with the car off and,
+// if the car has states, out[3] with it charging (the car is the next index
+// out, the miner the last). The car's two states take the same actions and
+// differ only by the stop, so one scan prices both.
+func (s *solver) sweepState(t int, st State, m Miner, out []float64) {
 	x := s.h[t]
-	miners := []Miner{m}
+	stop := 0.0
+	if x.CarPluggedIn && st.CarShortWh > 1 {
+		stop = s.w.CarStop
+	}
+	var bestScore, bestTotal [2]float64
+	bestScore[0], bestScore[1] = math.Inf(1), math.Inf(1)
+	s.scan(t, st, running{m, false}, func(bd Breakdown, score float64) {
+		for on := range s.carStates {
+			sc, tot := score, bd.Total()
+			if on == 1 && bd.Action.Car == CarOff {
+				sc, tot = sc+stop, tot+stop
+			}
+			if sc < bestScore[on] {
+				bestScore[on], bestTotal[on] = sc, tot
+			}
+		}
+	})
+	out[0] = bestTotal[0]
+	if s.carStates > 1 {
+		out[3] = bestTotal[1]
+	}
+}
+
+// best returns the best choice for slot t from state st with r running, and
+// the best for each miner mode it could move to (+Inf where it can't). Scores
+// carry the miner hurdle; the Breakdowns don't.
+func (s *solver) best(t int, st State, r running) (best Breakdown, byMiner [3]scored) {
+	for i := range byMiner {
+		byMiner[i].score = math.Inf(1)
+	}
+	s.scan(t, st, r, func(bd Breakdown, score float64) {
+		if score < byMiner[bd.Action.Miner].score { // ties keep the first, so order is preference
+			byMiner[bd.Action.Miner] = scored{bd, score}
+		}
+	})
+	top := scored{score: math.Inf(1)}
+	for _, b := range byMiner {
+		if b.score < top.score {
+			top = b
+		}
+	}
+	return top.Breakdown, byMiner
+}
+
+// scan visits every choice for slot t from state st with r running, with its
+// score: its total plus, for running the miner at a decision point, the hurdle.
+func (s *solver) scan(t int, st State, r running, visit func(bd Breakdown, score float64)) {
+	x := s.h[t]
+	miners := []Miner{r.miner}
 	switch {
 	case x.GridDown:
 		miners = []Miner{MinerOff} // stopped at once, and stays off until a decision point
 	case x.MinerDecision:
 		miners = []Miner{MinerOff, MinerEco, MinerStandard}
 	}
-	cars := []bool{false}
+	cars := []CarMode{CarOff}
 	if x.CarPluggedIn && st.CarShortWh > 0 {
-		cars = append(cars, true)
+		if x.Solar1W+x.Solar2W+x.B2W >= s.p.CarMinW { // night: nothing to be in excess
+			cars = append(cars, CarExcess)
+		}
+		cars = append(cars, Car8A, Car16A)
 	}
 
-	for i := range byMiner {
-		byMiner[i].score = math.Inf(1)
-	}
 	consider := func(a Action) Flows {
-		bd, f := s.evaluate(t, x, st, m, a)
+		bd, f := s.evaluate(t, x, st, r, a)
+		if f.CarDrawW > 1 {
+			return f // Excess only where the surplus runs the car
+		}
 		score := bd.Total()
 		if a.Miner != MinerOff && x.MinerDecision && !x.GridDown {
 			score += s.w.MinerHurdle // a marginal call means off
 		}
-		if score < byMiner[a.Miner].score { // ties keep the first, so order is preference
-			byMiner[a.Miner] = scored{bd, score}
-		}
+		visit(bd, score)
 		return f
 	}
 	for _, mi := range miners {
@@ -229,13 +316,6 @@ func (s *solver) best(t int, st State, m Miner) (best Breakdown, byMiner [3]scor
 			}
 		}
 	}
-	top := byMiner[miners[0]]
-	for _, mi := range miners[1:] {
-		if byMiner[mi].score < top.score {
-			top = byMiner[mi]
-		}
-	}
-	return top.Breakdown, byMiner
 }
 
 type scored struct {
@@ -245,15 +325,24 @@ type scored struct {
 
 // evaluate costs one action for slot t (with inputs x, normally s.h[t]) from
 // state st, including the rest of the plan from where it leaves the batteries.
-func (s *solver) evaluate(t int, x PlanSlot, st State, m Miner, a Action) (Breakdown, Flows) {
+func (s *solver) evaluate(t int, x PlanSlot, st State, r running, a Action) (Breakdown, Flows) {
 	next, f := Step(s.p, st, a, x.Slot)
+	b := s.stepCost(x, st, r, a, f)
+	b.Future = s.lookup(t+1, next, after(a))
+	return b, f
+}
+
+// stepCost is the cost of taking a in one slot, changes from r included.
+func (s *solver) stepCost(x PlanSlot, st State, r running, a Action, f Flows) Breakdown {
 	b := s.slotCost(x, st, f)
 	b.Action = a
-	if a.Miner != m && !x.GridDown {
-		b.Miner = s.w.MinerTransition * math.Abs(s.p.MinerW[a.Miner]-s.p.MinerW[m]) / s.p.MinerW[MinerStandard]
+	if a.Miner != r.miner && !x.GridDown {
+		b.Miner = s.w.MinerTransition * math.Abs(s.p.MinerW[a.Miner]-s.p.MinerW[r.miner]) / s.p.MinerW[MinerStandard]
 	}
-	b.Future = s.lookup(t+1, next, a.Miner)
-	return b, f
+	if r.car && a.Car == CarOff && x.CarPluggedIn && st.CarShortWh > 1 {
+		b.CarStop = s.w.CarStop
+	}
+	return b
 }
 
 func (s *solver) slotCost(x PlanSlot, st State, f Flows) Breakdown {
@@ -277,12 +366,12 @@ func (s *solver) terminal(st State) float64 {
 }
 
 // lookup interpolates v[t] at st, multilinear across B3, PW2 and the car.
-func (s *solver) lookup(t int, st State, m Miner) float64 {
+func (s *solver) lookup(t int, st State, r running) float64 {
 	b0, b1, fb := bracket(s.b3, st.B3Wh)
 	p0, p1, fp := bracket(s.pw, st.PWWh)
 	c0, c1, fc := bracket(s.car, st.CarShortWh)
 	v := s.v[t]
-	at := func(b, p, c int) float64 { return v[s.idx(b, p, c, m)] }
+	at := func(b, p, c int) float64 { return v[s.idx(b, p, c, r)] }
 	lerp := func(a, b, f float64) float64 { return a + (b-a)*f }
 	return lerp(
 		lerp(lerp(at(b0, p0, c0), at(b0, p0, c1), fc), lerp(at(b0, p1, c0), at(b0, p1, c1), fc), fp),
@@ -293,44 +382,53 @@ func (s *solver) lookup(t int, st State, m Miner) float64 {
 
 // rollForward replays the plan from the actual state, choosing each slot's
 // action afresh against the value function rather than snapping to the grid.
-func (s *solver) rollForward(st State, m Miner, prev *Action) Plan {
+func (s *solver) rollForward(st State, r running, prev *Action) Plan {
 	var plan Plan
-	first, _ := s.best(0, st, m)
-	if prev != nil && *prev != first.Action && s.allowed(0, st, m, *prev) {
-		if held, _ := s.evaluate(0, s.h[0], st, m, *prev); held.Total() <= first.Total()+s.w.HoldMargin {
+	first, _ := s.best(0, st, r)
+	if prev != nil && *prev != first.Action && s.allowed(0, st, r.miner, *prev) {
+		if held, _ := s.evaluate(0, s.h[0], st, r, *prev); held.Total() <= first.Total()+s.w.HoldMargin {
 			plan.Better, first = first, held
 			plan.Held = true
 		}
 	}
 	if !plan.Held {
-		first.Action = s.counterpart(0, st, m, first.Action)
+		first.Action = s.counterpart(0, st, r, first.Action)
 	}
 	plan.Chosen = first
-	plan.Idle, _ = s.evaluate(0, s.h[0], st, m, Action{Mode: Fixed, Car: first.Action.Car, Miner: first.Action.Miner})
-	plan.Steps = s.roll(0, st, m, first.Action)
-	plan.Miner = s.explainMiner(plan.Steps, m)
+	plan.Idle, _ = s.evaluate(0, s.h[0], st, r, Action{Mode: Fixed, Car: first.Action.Car, Miner: first.Action.Miner})
+	plan.Steps = s.roll(0, st, r, first.Action)
+	plan.Miner = s.explainMiner(plan.Steps, r)
 	return plan
 }
 
 // roll plays the plan forward from slot t0 and state st, taking a for slot t0
-// and the best choice (with its counterpart) for every slot after.
-func (s *solver) roll(t0 int, st State, m Miner, a Action) []PlanStep {
+// and for every slot after the best choice (with its counterpart), unless
+// carrying on with what B3 was doing is within HoldMargin of it.
+func (s *solver) roll(t0 int, st State, r running, a Action) []PlanStep {
 	steps := make([]PlanStep, 0, len(s.h)-t0)
 	for t := t0; t < len(s.h); t++ {
 		if t > t0 {
-			best, _ := s.best(t, st, m)
-			a = s.counterpart(t, st, m, best.Action)
+			a = s.next(t, st, r, a)
 		}
 		next, f := Step(s.p, st, a, s.h[t].Slot)
-		c := s.slotCost(s.h[t], st, f)
-		c.Action = a
-		if a.Miner != m && !s.h[t].GridDown {
-			c.Miner = s.w.MinerTransition * math.Abs(s.p.MinerW[a.Miner]-s.p.MinerW[m]) / s.p.MinerW[MinerStandard]
-		}
+		c := s.stepCost(s.h[t], st, r, a, f)
 		steps = append(steps, PlanStep{Start: s.h[t].Start, Action: a, State: st, Flows: f, Cost: c})
-		st, m = next, a.Miner
+		st, r = next, after(a)
 	}
 	return steps
+}
+
+// next chooses slot t's action, given that last slot took prev.
+func (s *solver) next(t int, st State, r running, prev Action) Action {
+	best, _ := s.best(t, st, r)
+	if b := best.Action; b.Mode == Fixed && (b.Mode != prev.Mode || b.SetW != prev.SetW || b.AbsorbW != prev.AbsorbW) {
+		keep := b
+		keep.Mode, keep.SetW, keep.AbsorbW = prev.Mode, prev.SetW, prev.AbsorbW
+		if held, f := s.evaluate(t, s.h[t], st, r, keep); f.CarDrawW <= 1 && held.Total() <= best.Total()+s.w.HoldMargin {
+			return keep
+		}
+	}
+	return s.counterpart(t, st, r, best.Action)
 }
 
 // counterpart settles the half of a choice that the slot's average can't: a
@@ -340,7 +438,7 @@ func (s *solver) roll(t0 int, st State, m Miner, a Action) []PlanStep {
 // would do best if the gap flipped: in a short slot, a 3.5kW break in the
 // cloud; in a surplus slot, a 1kW dip. That settles how much of a surplus Half
 // and Match absorb, and whether a charge keeps going or B3 covers the dip.
-func (s *solver) counterpart(t int, st State, m Miner, chosen Action) Action {
+func (s *solver) counterpart(t int, st State, r running, chosen Action) Action {
 	x := s.h[t]
 	_, f := Step(s.p, st, chosen, x.Slot)
 	_, idle := Step(s.p, st, Action{Mode: Fixed, Car: chosen.Car, Miner: chosen.Miner}, x.Slot)
@@ -364,10 +462,10 @@ func (s *solver) counterpart(t int, st State, m Miner, chosen Action) Action {
 	best, bestCost := chosen, math.Inf(1)
 	for _, a := range candidates {
 		a.Car, a.Miner = chosen.Car, chosen.Miner
-		if _, af := Step(s.p, st, a, x.Slot); math.Abs(af.MP2W-f.MP2W) > 1 {
+		if _, af := Step(s.p, st, a, x.Slot); math.Abs(af.MP2W-f.MP2W) > 1 || math.Abs(af.CarWh-f.CarWh) > 1 {
 			continue // behaves differently in the slot itself
 		}
-		if bd, _ := s.evaluate(t, flipped, st, m, a); bd.Total() < bestCost-1e-9 {
+		if bd, _ := s.evaluate(t, flipped, st, r, a); bd.Total() < bestCost-1e-9 {
 			best, bestCost = a, bd.Total()
 		}
 	}
@@ -376,14 +474,14 @@ func (s *solver) counterpart(t int, st State, m Miner, chosen Action) Action {
 
 // explainMiner compares the plan's first miner decision with the best other
 // mode there, both rolled to the end of the plan.
-func (s *solver) explainMiner(steps []PlanStep, m Miner) *MinerChoice {
+func (s *solver) explainMiner(steps []PlanStep, r running) *MinerChoice {
 	for i, step := range steps {
 		x := s.h[i]
 		if !x.MinerDecision || x.GridDown {
-			m = step.Action.Miner
+			r = after(step.Action)
 			continue
 		}
-		_, byMiner := s.best(i, step.State, m)
+		_, byMiner := s.best(i, step.State, r)
 		alt := scored{score: math.Inf(1)}
 		for mi, b := range byMiner {
 			if Miner(mi) != step.Action.Miner && b.score < alt.score {
@@ -393,11 +491,11 @@ func (s *solver) explainMiner(steps []PlanStep, m Miner) *MinerChoice {
 		if math.IsInf(alt.score, 1) {
 			return nil
 		}
-		altAction := s.counterpart(i, step.State, m, alt.Action)
+		altAction := s.counterpart(i, step.State, r, alt.Action)
 		return &MinerChoice{
 			Start:  step.Start,
 			Chosen: s.sum(steps[i:]),
-			Alt:    s.sum(s.roll(i, step.State, m, altAction)),
+			Alt:    s.sum(s.roll(i, step.State, r, altAction)),
 		}
 	}
 	return nil
@@ -416,6 +514,7 @@ func (s *solver) sum(steps []PlanStep) Breakdown {
 		b.PWHigh += c.PWHigh
 		b.Unserved += c.Unserved
 		b.Miner += c.Miner
+		b.CarStop += c.CarStop
 	}
 	if len(steps) > 0 {
 		b.Action = steps[0].Action
@@ -432,9 +531,13 @@ func (s *solver) allowed(t int, st State, m Miner, a Action) bool {
 	switch {
 	case x.GridDown && a.Miner != MinerOff,
 		!x.GridDown && !x.MinerDecision && a.Miner != m,
-		a.Car && (!x.CarPluggedIn || st.CarShortWh <= 0),
+		a.Car != CarOff && (!x.CarPluggedIn || st.CarShortWh <= 0),
 		a.Mode == Exact:
 		return false
+	}
+	if a.Car == CarExcess {
+		_, f := Step(s.p, st, a, x.Slot)
+		return f.CarDrawW <= 1
 	}
 	return true
 }

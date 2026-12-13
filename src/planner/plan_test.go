@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestSolve_CarTakesSurplusOverExport(t *testing.T) {
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh, CarShortWh: 10000}
 	plan := Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, nil)
 
-	assert.True(t, plan.Steps[0].Action.Car)
+	assert.NotEqual(t, CarOff, plan.Steps[0].Action.Car)
 }
 
 func TestSolve_MinerNeedsAClearWin(t *testing.T) {
@@ -198,10 +199,10 @@ func TestSolve_NeverHoldsAChoiceThatIsNoLongerAllowed(t *testing.T) {
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh / 2}
 	w := testWeights()
 	w.HoldMargin = 100
-	prev := Action{Mode: Fixed, Car: true} // car unplugged now
+	prev := Action{Mode: Fixed, Car: Car16A} // car unplugged now
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
 	assert.False(t, plan.Held)
-	assert.False(t, plan.Steps[0].Action.Car)
+	assert.Equal(t, CarOff, plan.Steps[0].Action.Car)
 }
 
 func TestSolve_PW2HighPenaltyKeepsItBelow95(t *testing.T) {
@@ -258,4 +259,91 @@ func BenchmarkSolve78h(b *testing.B) {
 	for b.Loop() {
 		Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
 	}
+}
+
+// carStops counts the steps where the car goes from charging to off.
+func carStops(steps []PlanStep) int {
+	n := 0
+	for i := 1; i < len(steps); i++ {
+		if steps[i-1].Action.Car != CarOff && steps[i].Action.Car == CarOff {
+			n++
+		}
+	}
+	return n
+}
+
+// A 20-minute cloud in a sunny afternoon: free to stop, the car pauses for it;
+// with a stop cost it rides through on 8A or 16A.
+func TestSolve_CarStopCostRidesThroughACloud(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(12, func(i int, x *PlanSlot) {
+		x.Solar2W, x.BaseLoadW, x.CarPluggedIn = 5000, 500, true
+		x.ImportPrice = 0.40
+		if i == 4 || i == 5 {
+			x.Solar2W = 0
+		}
+	})
+	s0 := State{B3Wh: p.B3FloorWh, PWWh: p.PWFloorWh, CarShortWh: 30000}
+	prev := Action{Mode: Fixed, Car: CarExcess} // the planner already had it on
+	w := testWeights()
+	w.CarStop = 0
+	assert.Positive(t, carStops(Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev).Steps))
+	w.CarStop = 1
+	assert.Zero(t, carStops(Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev).Steps))
+}
+
+// A car that started by itself, at night, can be stopped for free.
+func TestSolve_ACarThatStartedByItselfGetsAFreeStop(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(6, func(_ int, x *PlanSlot) { x.BaseLoadW, x.CarPluggedIn, x.ImportPrice = 500, true, 0.40 })
+	s0 := State{B3Wh: p.B3FloorWh, PWWh: p.PWFloorWh, CarShortWh: 30000}
+	w := testWeights()
+	w.CarStop = 100
+	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
+	assert.Equal(t, CarOff, plan.Steps[0].Action.Car)
+	assert.Zero(t, plan.Chosen.CarStop)
+}
+
+// Excess only runs the car where the slot's surplus covers its minimum.
+func TestSolve_ExcessOnlyWhereTheSurplusRunsTheCar(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(12, func(i int, x *PlanSlot) {
+		x.Solar2W, x.BaseLoadW, x.CarPluggedIn = float64(i)*400, 500, true
+	})
+	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh, CarShortWh: 30000}
+	for _, st := range Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, nil).Steps {
+		if st.Action.Car == CarExcess {
+			assert.LessOrEqual(t, st.Flows.CarDrawW, 1.0, st.Start)
+		}
+	}
+}
+
+// changes counts the steps where what B3 is told to do changes to a Fixed level.
+func changes(steps []PlanStep) int {
+	n := 0
+	for i := 1; i < len(steps); i++ {
+		a, b := steps[i-1].Action, steps[i].Action
+		if b.Mode == Fixed && (a.Mode != b.Mode || a.SetW != b.SetW) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSolve_HoldMarginSteadiesEverySlot(t *testing.T) {
+	p := DefaultParams(tenMin)
+	// Exporting from B3 through an evening of wobbly load and a stepped export
+	// price: free to change, the discharge level blips from slot to slot.
+	h := horizon(72, func(i int, x *PlanSlot) {
+		x.BaseLoadW = 600 + 300*math.Sin(float64(i))
+		x.ImportPrice = 0.40
+		x.ExportPrice = 0.14 + 0.10*float64(i%12)/12
+	})
+	s0 := State{B3Wh: p.B3CapacityWh * 0.6, PWWh: p.PWCapacityWh * 0.9}
+	w := testWeights()
+	w.HoldMargin = 0
+	free := changes(Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps)
+	w.HoldMargin = 0.05
+	held := changes(Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps)
+	assert.Less(t, held, free)
 }

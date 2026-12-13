@@ -65,7 +65,24 @@ the slot with the gap flipped (a 3.5kW break in the cloud, or a 1kW dip), using
 the same value function: so whether B3 or PW2 catches the break, and whether a
 fixed charge keeps going or B3 covers the dip.
 
-Plus `CarCharge bool` and `Miner` (Off 0W / Eco ~850W / Standard ~1350W).
+Plus the car and `Miner` (Off 0W / Eco ~850W / Standard ~1350W).
+
+The car is off, Excess, 8A or 16A (6–16A at a nominal 240V). Excess takes the
+surplus the Multiplus leaves, so the planner gives the car more by planning less
+B3 charge. It's only offered where the slot's surplus covers the charger's 6A
+minimum (in a slot average; the fast layer is to ride out live dips below it for
+up to 20 min). Changing between on modes is free. Stopping while plugged in and
+short costs Car Stop Cost; stopping when full is free, and so is the first stop
+of a car that started by itself (the previous plan didn't have it on). Whether
+the car is charging is part of the state, so the stop is priced exactly and the
+planner starts only when it expects the run to pay.
+
+Changes to what B3 does are kept steady by the hold margin, in every slot of
+the forward roll: a slot carries on with the last one's level unless changing
+beats it by the margin. Moving to Half or Match is free. The value function
+assumes later changes are free (the previous action isn't in the state; that
+would multiply it by ~17), so the hold is slightly too willing to change: it
+counts the switch it's making, not the switch back.
 
 The miner is a planner decision made only at two fixed daily decision points,
 morning and evening, 12h apart (times are HA settings), and is never touched by
@@ -142,8 +159,8 @@ Rules per slot:
 4. PW2 passive: covers a positive gap down to 10%; absorbs a negative gap up
    to full (rate-limited ~5kW); remainder is import/export, export capped at
    5.5kW, excess curtailed (miner absorbs curtailment up to its draw).
-5. Car draws its rate (16A, nominal 3840W — the voltage swings) when
-   `CarCharge` and plugged in.
+5. Car draws 8A or 16A (nominal 1920/3840W — the voltage swings), or for
+   Excess the surplus left after the Multiplus, clamped to 6–16A, when plugged in.
 6. Grid down (per slot): no import — a shortfall PW2 can't cover is
    *unserved* (the house goes dark); no export — surplus is curtailed.
 
@@ -171,10 +188,12 @@ planner decisions, so it is an input, not a state dimension.
 Backward DP over 10-min slots from now to 06:00 three days on (54–78h,
 Solcast's today, tomorrow and day 3 plus day 3's night).
 
-- Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car (~8) × miner mode (3)
-  ≈ 57k states; linear interpolation of the value function between SOC grid
-  points.
-- Actions: 7 charge levels + idle + 3 discharge modes = 11, × car on/off = 22;
+- Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car shortfall (5) × car
+  charging (2, only while it could charge) × miner mode (3); linear
+  interpolation of the value function between grid points. Both car states
+  take the same actions and differ only by the stop, so one scan prices both.
+- Actions: idle, Match, Half and 7 charge and 7 discharge levels, × car off /
+  Excess (daytime only) / 8A / 16A;
   the 3 miner modes are additionally offered only in the slots at the miner
   decision points.
 - Charge levels are pruned per slot without approximation: the simulation caps
@@ -205,12 +224,12 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
   choosing each slot afresh rather than snapping to grid points. The worst case
-  (78h, car plugged in) takes ~6.8s on an M1. B3 is gridded at 500 Wh: at
+  (78h, car plugged in throughout) takes ~15s on an M1; unplugged, ~7s. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
   jumps over 1.5 kW for the same cost). Finer than 500 Wh, or PW2 below
-  500 Wh, changed nothing measurable. Consecutive replans are kept from
-  flapping by the hold margin.
+  500 Wh, changed nothing measurable. Consecutive slots and replans are kept
+  from flapping by the hold margin.
 
 ### Grid down
 
@@ -241,7 +260,8 @@ Each number carries this description as a `description` attribute.
 | Mining Value | $/kWh | What a kWh into the miner earns; follows BTC/NZD |
 | Miner Change Cost | $ | Per miner mode change, pro rata by watts |
 | Miner Start Margin | $ | Miner runs at a decision point only if it wins by this |
-| Plan Hold Margin | $ | Previous choice kept unless beaten by this |
+| Plan Hold Margin | $ | What B3 is doing is kept unless a change beats it by this, slot to slot and replan to replan |
+| Car Stop Cost | $ | Stopping the car while plugged in and short of its limit |
 | Load Forecast Percentile | % | Which percentile of the last 28 days' base load to plan for |
 | Current Load Blend Hours | h | Forecast starts at current base load and moves linearly to history over this long |
 | Assumed Outage Length | h | How long a current/expected outage is planned to last |

@@ -177,7 +177,7 @@ func TestStep_CarStopsAtTarget(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.CarShortWh = 200
-	next, f := Step(p, s, Action{Mode: Fixed, Car: true}, Slot{CarPluggedIn: true})
+	next, f := Step(p, s, Action{Mode: Fixed, Car: Car16A}, Slot{CarPluggedIn: true})
 	assert.InDelta(t, 200, f.CarWh, 1e-9)
 	assert.InDelta(t, 0, next.CarShortWh, 1e-9)
 }
@@ -186,7 +186,7 @@ func TestStep_CarNeedsPluggingIn(t *testing.T) {
 	p := lossless(DefaultParams(tenMin))
 	s := half(p)
 	s.CarShortWh = 10000
-	_, f := Step(p, s, Action{Mode: Fixed, Car: true}, Slot{})
+	_, f := Step(p, s, Action{Mode: Fixed, Car: Car16A}, Slot{})
 	assert.Zero(t, f.CarWh)
 }
 
@@ -225,7 +225,7 @@ func TestStep_ConservesEnergyAndRespectsLimits(t *testing.T) {
 			Mode:    Mode(r.Intn(int(Exact))),
 			SetW:    lvl * float64(r.Intn(3)-1),
 			AbsorbW: lvl,
-			Car:     r.Intn(2) == 0,
+			Car:     CarMode(r.Intn(4)),
 			Miner:   Miner(r.Intn(3)),
 		}
 
@@ -248,7 +248,7 @@ func TestStep_ConservesEnergyAndRespectsLimits(t *testing.T) {
 			assert.Zero(t, f.ImportWh)
 			assert.Zero(t, f.ExportWh)
 		}
-		if f.MP2W > 0 && f.MP2W > max(0, x.Solar1W+x.B2W-p.CableLimitW)+1e-6 {
+		if f.MP2W > 0 && f.MP2W > max(0, x.Solar1W+x.B2W-p.CableLimitW)+1e-6 && f.CarDrawW == 0 {
 			assert.InDelta(t, 0, f.PWDischargeWh, 1e-6, "voluntary charge drew on PW2")
 			assert.InDelta(t, 0, f.ImportWh, 1e-6, "voluntary charge imported")
 		}
@@ -256,4 +256,20 @@ func TestStep_ConservesEnergyAndRespectsLimits(t *testing.T) {
 			assert.GreaterOrEqual(t, v, -1e-9)
 		}
 	}
+}
+
+// Excess takes what B3's charge leaves, and holds the charger's minimum when
+// that falls short, drawing the rest from PW2.
+func TestStep_CarExcessTakesWhatB3Leaves(t *testing.T) {
+	p := lossless(DefaultParams(tenMin))
+	s := half(p)
+	s.CarShortWh = 30000
+	x := Slot{Solar1W: 4000, BaseLoadW: 500, CarPluggedIn: true}
+	_, f := Step(p, s, Action{Mode: Fixed, SetW: 1000, Car: CarExcess}, x)
+	assert.InDelta(t, 2500, f.CarWh/p.SlotHours, 1)
+	assert.Zero(t, f.CarDrawW)
+
+	_, f = Step(p, s, Action{Mode: Fixed, SetW: 3000, Car: CarExcess}, x)
+	assert.InDelta(t, p.CarMinW, f.CarWh/p.SlotHours, 1)
+	assert.InDelta(t, p.CarMinW-500, f.CarDrawW, 1)
 }

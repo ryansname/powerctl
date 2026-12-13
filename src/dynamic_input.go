@@ -82,8 +82,8 @@ type DynamicInput struct {
 	SitePower           float64 // W, grid meter (+ve import, -ve export)
 	ForecastRemainingWh float64 // Wh of solar forecast remaining today (statsWorker converts kWh→Wh)
 	DetailedForecast    governor.ForecastPeriods
-	Battery3CapacityWh  float64 // static config
-	SolarMultiplier     float64 // static config; scales Solcast forecast to B3 arrays
+	Battery3CapacityWh  float64       // static config
+	SolarMultiplier     float64       // static config; scales Solcast forecast to B3 arrays
 	Plan                plannerAction // set by the controller from the planner's channel, not DisplayData
 	PlannerActive       bool          // powerctl_planner_active: a fresh plan drives B3
 }
