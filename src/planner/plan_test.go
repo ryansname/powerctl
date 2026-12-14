@@ -12,8 +12,6 @@ func testWeights() Weights {
 	return Weights{
 		CarValue:        0.25,
 		PWWear:          0.02,
-		PWHighPen:       0.01,
-		PWHighFrac:      0.95,
 		Unserved:        10,
 		MinerTransition: 0.5,
 		MinerHurdle:     0.5,
@@ -205,27 +203,6 @@ func TestSolve_NeverHoldsAChoiceThatIsNoLongerAllowed(t *testing.T) {
 	assert.Equal(t, CarOff, plan.Steps[0].Action.Car)
 }
 
-func TestSolve_PW2HighPenaltyKeepsItBelow95(t *testing.T) {
-	p := DefaultParams(tenMin)
-	// A sunny 2h with B3 room to spare: PW2 fills from the surplus unless B3
-	// takes it. The surplus is on the powerhouse side, as B3 can't charge from
-	// house-side Solar 2.
-	h := horizon(12, func(_ int, x *PlanSlot) { x.Solar1W, x.Solar2W, x.BaseLoadW = 3500, 500, 500 })
-	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: 0.94 * p.PWCapacityWh}
-	w := testWeights()
-	w.StorageValue = 0.05 // storing in B3 is worth less than selling
-
-	w.PWHighPen = 0
-	free := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
-	assert.Greater(t, free.Steps[len(free.Steps)-1].State.PWWh, 0.95*p.PWCapacityWh, "no penalty: PW2 fills and the rest sells")
-
-	w.PWHighPen = 1
-	kept := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
-	for _, st := range kept.Steps[1:] {
-		assert.LessOrEqual(t, st.State.PWWh, 0.95*p.PWCapacityWh+50, "penalised: B3 takes the surplus")
-	}
-}
-
 func TestSolve_SoaksSolar1IntoB3RatherThanThrottle(t *testing.T) {
 	p := DefaultParams(tenMin)
 	// PW2 full and 6.5kW spare: 1.5kW over the export ceiling would be throttled.
@@ -253,6 +230,8 @@ func BenchmarkSolve78h(b *testing.B) {
 		}
 		x.CarPluggedIn = true
 		x.MinerDecision = hour%12 == 9 && x.Start.Minute() == 0
+		x.PWPeak = hour >= 7 && hour < 11 || hour >= 17 && hour < 21 // every day: the worst case
+		x.PWDecision = x.PWPeak && x.Start.Minute() == 0 && (hour == 7 || hour == 17)
 	})
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh / 2, CarShortWh: 20000}
 	w := testWeights()
@@ -346,4 +325,49 @@ func TestSolve_HoldMarginSteadiesEverySlot(t *testing.T) {
 	w.HoldMargin = 0.05
 	held := changes(Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps)
 	assert.Less(t, held, free)
+}
+
+// A full PW2 before a well-paid peak, with a sunny afternoon after to refill
+// it: force the discharge, for the whole window; outside it, never.
+func TestSolve_ForcesPW2ForAWholePeakWhenItPays(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(48, func(i int, x *PlanSlot) {
+		x.BaseLoadW = 500
+		if i < 12 {
+			x.PWPeak, x.PWDecision, x.ExportPrice = true, i == 0, 0.30
+		} else {
+			x.Solar2W = 4000 // refills PW2, all of it sellable otherwise
+		}
+	})
+	s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
+	w := testWeights()
+	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
+	for i, st := range plan.Steps {
+		assert.Equal(t, i < 12, st.Action.PWForce, st.Start)
+	}
+
+	// At 0.10 export there's no point.
+	for i := range 12 {
+		h[i].ExportPrice = 0.10
+	}
+	for _, st := range Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps {
+		assert.False(t, st.Action.PWForce, st.Start)
+	}
+}
+
+// Mid-peak the previous plan's choice holds, whatever it was.
+func TestSolve_KeepsThePeakDecisionMidWindow(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(12, func(i int, x *PlanSlot) {
+		x.BaseLoadW, x.PWPeak, x.ExportPrice = 500, i < 6, 0.30
+	})
+	s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
+	prev := Action{Mode: Match}
+	for _, st := range Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, &prev).Steps {
+		assert.False(t, st.Action.PWForce, st.Start)
+	}
+	prev.PWForce = true
+	for i, st := range Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, &prev).Steps {
+		assert.Equal(t, i < 6, st.Action.PWForce, st.Start)
+	}
 }

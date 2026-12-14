@@ -35,15 +35,9 @@ const (
 	topicGridStatus       = "homeassistant/binary_sensor/home_sweet_home_grid_status_2/state"
 	topicCarBatterySOC    = "homeassistant/sensor/plb942_battery/state"
 	plannerSettingPrefix  = "powerctl_planner_"
-	plannerUnservedNZDkWh = 10.0 // keeping the lights on beats everything
-	plannerPWHighFrac     = 0.95
-	// plannerPWHighPen keeps PW2 below 95% while expecting power cuts with the
-	// grid still up: entering an outage above 95% is rocky (lights flicker as PW2
-	// fights more inverter capacity than it can absorb). Once off-grid PW2
-	// curtails fine, so it doesn't apply then. About $0.50 an hour at 100%.
-	plannerPWHighPen     = 0.50 / ((1 - plannerPWHighFrac) * 13.5)
-	plannerFallbackLoadW = 1000.0 // before the profile has any history for a slot
-	plannerLoadNowTau    = 10 * time.Minute
+	plannerUnservedNZDkWh = 10.0   // keeping the lights on beats everything
+	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot
+	plannerLoadNowTau     = 10 * time.Minute
 )
 
 // Per-array multipliers on the single-site Solcast forecast: the 75th percentile
@@ -185,7 +179,7 @@ func PlannerTopics() []string {
 		topicCarChargeLimit, topicCarPluggedIn, topicCarChargerPower, topicMinerLoad,
 		topicSolcastTomorrow, topicSolcastDay3, topicBattery3SOC, topicGridStatus, topicCarBatterySOC,
 		topicHouseLoadPower2, TopicSolcastDetailedForecast, TopicBattery2Energy,
-		PowerwallSOCTopic, TopicMinerWorkmode, TopicExpectingPowerCutsState,
+		PowerwallSOCTopic, TopicMinerWorkmode, TopicExpectingPowerCutsState, TopicPlannerActiveState,
 	}
 	for _, s := range plannerSettings {
 		topics = append(topics, s.stateTopic(), s.commandTopic())
@@ -209,6 +203,73 @@ type plannerSnapshot struct {
 	carW             float64
 	b3CapacityWh     float64
 	loadNowW         float64 // base load, 10-min average; the start of the load forecast
+	prevSteps        []planner.PlanStep
+	forced           peakForce
+}
+
+// plannerPeakBudgetWh is the most a forced PW2 discharge gives in one peak: PW2
+// can't last a whole one, so the discharge stops this far below where it began.
+const plannerPeakBudgetWh = 5500
+
+const plannerVoteSource = "planner"
+
+// peakForce is where PW2 was when the planner's discharge vote first went on in
+// the peak starting at window.
+type peakForce struct {
+	window  time.Time
+	startWh float64
+}
+
+// peakStart is the start of the peak window containing t: 07:00 or 17:00.
+func peakStart(t time.Time) time.Time {
+	lt := t.Local()
+	h := 17
+	if lt.Hour() < 12 {
+		h = 7
+	}
+	y, m, d := lt.Date()
+	return time.Date(y, m, d, h, 0, 0, 0, time.Local)
+}
+
+// peakFloor is where a forced discharge in the peak starting at w stops: the
+// budget below where PW2 began it, or will begin it by the previous plan, or
+// failing both is now.
+func (s plannerSnapshot) peakFloor(w time.Time, pwNowWh float64) float64 {
+	start := pwNowWh
+	if s.forced.window.Equal(w) {
+		start = s.forced.startWh
+	} else {
+		for _, st := range s.prevSteps {
+			if st.Start.Equal(w) {
+				start = st.State.PWWh
+				break
+			}
+		}
+	}
+	return start - plannerPeakBudgetWh
+}
+
+// peakVote is the planner's vote on discharging PW2: on while the planner is
+// active, its fresh plan forces this peak and PW2 is above the peak's floor.
+// force records where PW2 was when the vote first went on this peak.
+func peakVote(now time.Time, active bool, a plannerAction, pwWh, reserveWh float64, force *peakForce) (DischargeVote, string) {
+	plan, ok := a.fresh(now)
+	switch {
+	case !active:
+		return VoteNoOpinion, "planner inactive"
+	case !ok:
+		return VoteNoOpinion, "no fresh plan"
+	case CurrentTariff(now) != TariffPeak || !plan.PWForce:
+		return VoteNoOpinion, "plan doesn't force this peak"
+	}
+	if w := peakStart(now); !force.window.Equal(w) {
+		*force = peakForce{window: w, startWh: pwWh}
+	}
+	floor := max(reserveWh, force.startWh-plannerPeakBudgetWh)
+	if pwWh <= floor {
+		return VoteNoOpinion, "peak budget spent"
+	}
+	return VoteOn, fmt.Sprintf("peak export, %.1f kWh to go", (pwWh-floor)/1000)
 }
 
 // plannerSettingsFrom reads every planner setting from DisplayData by key.
@@ -320,20 +381,28 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			load = max(0, load+loadOffset*max(0, 1-t.Sub(start).Hours()/blendHours))
 		}
 		lt := t.Local()
+		peak := CurrentTariff(t) == TariffPeak
+		floor := 0.0
+		if peak {
+			floor = s.peakFloor(peakStart(t), s.pwSOC/100*p.PWCapacityWh)
+		}
 		h[i] = planner.PlanSlot{
 			Start: t,
 			Slot: planner.Slot{
-				Solar1W:      siteKW * 1000 * solarMultiplier1,
-				Solar2W:      siteKW * 1000 * solarMultiplier2,
-				Solar34W:     siteKW * 1000 * solarMultiplier34,
-				BaseLoadW:    load,
-				CarPluggedIn: s.carPluggedIn,
-				GridDown:     t.Before(outageUntil),
+				Solar1W:        siteKW * 1000 * solarMultiplier1,
+				Solar2W:        siteKW * 1000 * solarMultiplier2,
+				Solar34W:       siteKW * 1000 * solarMultiplier34,
+				BaseLoadW:      load,
+				CarPluggedIn:   s.carPluggedIn,
+				PWForceFloorWh: floor,
+				GridDown:       t.Before(outageUntil),
 			},
 			ImportPrice:   ImportPrice(t),
 			ExportPrice:   ExportPrice(t),
 			MiningPrice:   set["mining_value"],
 			MinerDecision: lt.Minute() == 0 && (lt.Hour() == morning || lt.Hour() == evening),
+			PWPeak:        peak,
+			PWDecision:    peak && CurrentTariff(t.Add(-plannerSlot)) != TariffPeak,
 		}
 		b2Slots[i] = planner.B2Slot{Start: t, Solar5W: siteKW * 1000 * solarMultiplier5, Solar1W: h[i].Solar1W}
 	}
@@ -355,8 +424,6 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			CarValue:        set["car_value"],
 			CarStop:         set["car_stop"],
 			PWWear:          set["pw2_wear"],
-			PWHighPen:       outageRiskPWHighPen(s),
-			PWHighFrac:      plannerPWHighFrac,
 			Unserved:        plannerUnservedNZDkWh,
 			StorageValue:    exportBaseNZD, // what's left at the end could at least be sold
 			MinerTransition: set["miner_transition"],
@@ -371,15 +438,6 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 		},
 		miner: s.miner,
 	}
-}
-
-// outageRiskPWHighPen is the PW2 above-95% cost: only while an outage could
-// start, i.e. expecting power cuts with the grid still up.
-func outageRiskPWHighPen(s plannerSnapshot) float64 {
-	if s.expectingCuts && s.gridUp {
-		return plannerPWHighPen
-	}
-	return 0
 }
 
 // replanTrigger decides when to plan: on the fixed cadence, and as soon as the
@@ -404,11 +462,13 @@ func (r *replanTrigger) planned(settings map[string]float64, now time.Time) {
 // cadence, and on the next reading after a setting changes, solving off the
 // main loop so a slow solve never stalls the readings. A changed setting is
 // planned from its command straight away rather than after the echo returns.
-// Each plan's first-slot action goes to the dynamic controller on actionOut.
+// Each plan's first-slot action goes to the dynamic controller on actionOut,
+// and while the planner is active it votes PW2's peak discharge into votes.
 func plannerWorker(
 	ctx context.Context,
 	dataChan <-chan DisplayData,
 	actionOut chan<- plannerAction,
+	votes chan<- DischargeRequest,
 	sender *MQTTSender,
 	profilePath string,
 	b3CapacityWh float64,
@@ -425,6 +485,12 @@ func plannerWorker(
 	results := make(chan result, 1)
 	running := false
 	var lastAction *planner.Action // the previous plan's first-slot choice, held when marginal
+	var lastPlanned plannerAction
+	var lastSteps []planner.PlanStep
+	var forced peakForce
+	var sentVote, sentReason = DischargeVote(-1), ""
+	reserveWh := planner.DefaultParams(plannerSlot.Hours()).PWReserveWh
+	pwCapWh := planner.DefaultParams(plannerSlot.Hours()).PWCapacityWh
 	loadNow := governor.NewEMA(plannerLoadNowTau)
 	var latest *DisplayData
 	var trigger replanTrigger
@@ -436,6 +502,7 @@ func plannerWorker(
 		}
 		snap := takePlannerSnapshot(*latest, b3CapacityWh, loadNow.Value())
 		maps.Copy(snap.settings, echoed) // commands not yet back as state
+		snap.prevSteps, snap.forced = lastSteps, forced
 		if !trigger.due(now, snap.settings) {
 			return
 		}
@@ -474,6 +541,16 @@ func plannerWorker(
 				lp.save(profilePath)
 			}
 			echoPlannerCommands(data, echoed, sender)
+			want, reason := peakVote(now, data.GetBoolean(TopicPlannerActiveState), lastPlanned,
+				data.GetFloat(PowerwallSOCTopic).Current/100*pwCapWh, reserveWh, &forced)
+			if want != sentVote || reason != sentReason {
+				select {
+				case votes <- DischargeRequest{Source: plannerVoteSource, Want: want, Reason: reason}:
+					sentVote, sentReason = want, reason
+				case <-ctx.Done():
+					return
+				}
+			}
 			maybePlan(now)
 
 		case r := <-results:
@@ -481,8 +558,10 @@ func plannerWorker(
 			if len(r.plan.Steps) > 0 {
 				a := r.plan.Steps[0].Action
 				lastAction = &a
+				lastPlanned = newPlannerAction(a, r.plannedAt)
+				lastSteps = r.plan.Steps
 				select {
-				case actionOut <- newPlannerAction(a, r.plannedAt):
+				case actionOut <- lastPlanned:
 				case <-ctx.Done():
 					return
 				}
@@ -519,6 +598,9 @@ func actionLabel(a planner.Action) string {
 	if a.Miner != planner.MinerOff {
 		label += " miner " + a.Miner.String()
 	}
+	if a.PWForce {
+		label += " +PW2 export"
+	}
 	return label
 }
 
@@ -535,7 +617,6 @@ func whatAltWouldDo(alt, chosen planner.Breakdown, altLabel string, future [2]st
 		{alt.Car - chosen.Car, "put %s more into the car", "put %s less into the car"},
 		{alt.Mining - chosen.Mining, "earn %s mining", "earn %s less mining"},
 		{alt.PWWear - chosen.PWWear, "save %s PW2 wear", "add %s PW2 wear"},
-		{alt.PWHigh - chosen.PWHigh, "save %s keeping PW2 under 95%%", "add %s holding PW2 over 95%%"},
 		{alt.Unserved - chosen.Unserved, "leave %s less load unserved", "leave %s of load unserved"},
 		{alt.Miner - chosen.Miner, "save %s of miner changes", "add %s of miner changes"},
 		{alt.CarStop - chosen.CarStop, "save %s of stopping the car early", "add %s stopping the car early"},

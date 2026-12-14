@@ -84,6 +84,9 @@ type Params struct {
 	PWChargeEff    float64
 	PWDischargeEff float64
 	PWStandbyW     float64 // AC, carried by PW2 like any other load
+	// PWReserveWh is PW2's floor while forced to discharge: starting a
+	// discharge nudges the backup reserve to 21–22%.
+	PWReserveWh float64
 
 	CableLimitW  float64 // Solar 1 + B2 inverters + Multiplus discharge
 	CableOhms    float64 // powerhouse cable resistance; loss is (P/V)²R
@@ -120,6 +123,7 @@ func DefaultParams(slotHours float64) Params {
 		PWChargeEff:     0.99,
 		PWDischargeEff:  0.94,
 		PWStandbyW:      36,
+		PWReserveWh:     0.22 * 13500,
 		CableLimitW:     4500,
 		CableOhms:       0.77,
 		CableVolts:      240,
@@ -151,6 +155,9 @@ type Slot struct {
 	B2W          float64 // B2 inverter AC output, from B2Trajectory
 	BaseLoadW    float64 // house load excluding miner and car
 	CarPluggedIn bool
+	// PWForceFloorWh is where a forced PW2 discharge stops this slot (never
+	// below PWReserveWh): the peak's energy budget below where PW2 started it.
+	PWForceFloorWh float64
 	// GridDown: PW2 forms the grid. Nothing can be imported — a shortfall PW2
 	// can't cover is unserved (the house goes dark) — and nothing exported, so a
 	// surplus PW2 can't absorb is curtailed by the frequency shift.
@@ -165,6 +172,10 @@ type Action struct {
 	MP2W    float64 // Exact only
 	Car     CarMode
 	Miner   Miner
+	// PWForce forces PW2 to discharge: it covers the house, then tops export
+	// up to the export limit (generation and B3 count first), and doesn't
+	// charge. No effect while the grid is down.
+	PWForce bool
 }
 
 // Flows are the energies moved during one slot, in Wh. Costs are computed
@@ -283,7 +294,8 @@ func Step(p Params, s State, a Action, x Slot) (State, Flows) {
 	}
 
 	// House balance. PW2 is passive: it covers a shortfall down to its floor and
-	// absorbs a surplus up to full before anything is exported.
+	// absorbs a surplus up to full before anything is exported. Forced, it
+	// discharges to its own floor to bring export up to the limit instead.
 	cable := solar1 + x.B2W - mp2
 	if p.CableVolts > 0 {
 		amps := cable / p.CableVolts
@@ -302,6 +314,20 @@ func Step(p Params, s State, a Action, x Slot) (State, Flows) {
 		net += car
 	}
 	pw := s.PWWh
+	// Forced only while above the peak's floor; there the vote drops and PW2 is
+	// back to self-consumption.
+	forceFloor := max(p.PWReserveWh, x.PWForceFloorWh)
+	forced := a.PWForce && !x.GridDown && pw > forceFloor
+	if forced {
+		dis := max(0, min(net+p.ExportLimitW, p.PWMaxW, (pw-forceFloor)/h*p.PWDischargeEff))
+		pw -= dis / p.PWDischargeEff * h
+		f.PWDischargeWh = dis * h
+		net -= dis
+		if net > 0 { // at its floor or its limit: the reserve holds, the grid covers the rest
+			f.ImportWh = net * h
+			net = 0
+		}
+	}
 	if net > 0 {
 		dis := min(net, p.PWMaxW, max(0, (pw-p.PWFloorWh)/h)*p.PWDischargeEff)
 		pw -= dis / p.PWDischargeEff * h
@@ -314,6 +340,9 @@ func Step(p Params, s State, a Action, x Slot) (State, Flows) {
 	} else {
 		surplus := -net
 		chg := min(surplus, p.PWMaxW, max(0, (p.PWCapacityWh-pw)/h)/p.PWChargeEff)
+		if forced {
+			chg = 0
+		}
 		pw += chg * p.PWChargeEff * h
 		f.PWChargeWh = chg * h
 		export := surplus - chg

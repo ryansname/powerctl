@@ -162,9 +162,9 @@ func TestMinerReason(t *testing.T) {
 
 	// The screenshot case: Off over Eco at Sunday's morning decision.
 	plan.Miner.Start = time.Date(2026, 12, 13, 9, 0, 0, 0, time.Local)
-	plan.Miner.Chosen = planner.Breakdown{Action: planner.Action{Miner: planner.MinerOff}, Export: -2.00, PWHigh: 0.20}
-	plan.Miner.Alt = planner.Breakdown{Action: planner.Action{Miner: planner.MinerEco}, Export: -0.60, Mining: -0.92, PWHigh: 0.07}
-	assert.Equal(t, "Sun 09:00 Off: $0.35 better than Eco over the plan (Eco would earn $0.92 mining and save $0.13 keeping PW2 under 95% but lose $1.40 of export)",
+	plan.Miner.Chosen = planner.Breakdown{Action: planner.Action{Miner: planner.MinerOff}, Export: -2.00, PWWear: 0.20}
+	plan.Miner.Alt = planner.Breakdown{Action: planner.Action{Miner: planner.MinerEco}, Export: -0.60, Mining: -0.92, PWWear: 0.07}
+	assert.Equal(t, "Sun 09:00 Off: $0.35 better than Eco over the plan (Eco would earn $0.92 mining and save $0.13 PW2 wear but lose $1.40 of export)",
 		minerReason(plan, 0.5))
 
 	plan.Miner.Chosen, plan.Miner.Alt = planner.Breakdown{Action: planner.Action{Miner: planner.MinerOff}},
@@ -224,11 +224,52 @@ func TestEchoPlannerCommands_EchoesEachNewCommandOnce(t *testing.T) {
 	assert.Equal(t, formatSetting(st.max), string((<-out).Payload), "clamped to the setting's range")
 }
 
-func TestOutageRiskPWHighPen_OnlyWhileACutCouldStart(t *testing.T) {
+func TestPeakVote(t *testing.T) {
+	peak := time.Date(2026, 12, 14, 17, 30, 0, 0, time.Local) // a Monday
+	forcing := newPlannerAction(planner.Action{Mode: planner.Match, PWForce: true}, peak.Add(-5*time.Minute))
+	var force peakForce
+
+	want, _ := peakVote(peak, false, forcing, 13000, 3000, &force)
+	assert.Equal(t, VoteNoOpinion, want, "planner inactive")
+
+	want, _ = peakVote(peak, true, forcing, 13000, 3000, &force)
+	assert.Equal(t, VoteOn, want)
+	assert.Equal(t, peakForce{window: peak.Add(-30 * time.Minute), startWh: 13000}, force, "remembers where PW2 began")
+
+	want, _ = peakVote(peak.Add(10*time.Minute), true, forcing, 7600, 3000, &force)
+	assert.Equal(t, VoteOn, want, "5.4kWh given")
+	want, reason := peakVote(peak.Add(10*time.Minute), true, forcing, 7500, 3000, &force)
+	assert.Equal(t, VoteNoOpinion, want, reason)
+	assert.Equal(t, "peak budget spent", reason)
+
+	want, _ = peakVote(peak.Add(-time.Hour), true, forcing, 13000, 3000, &force)
+	assert.Equal(t, VoteNoOpinion, want, "not a peak")
+	want, _ = peakVote(peak.Add(time.Hour), true, forcing, 13000, 3000, &force)
+	assert.Equal(t, VoteNoOpinion, want, "stale plan")
+}
+
+func TestPlannerProblem_PeakWindowsAndFloors(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.Local) // a Monday
 	snap := plannerTestSnapshot()
-	assert.Zero(t, outageRiskPWHighPen(snap), "no cuts expected")
-	snap.expectingCuts = true
-	assert.Positive(t, outageRiskPWHighPen(snap), "a cut could start any time")
-	snap.gridUp = false
-	assert.Zero(t, outageRiskPWHighPen(snap), "already off-grid: PW2 curtails fine")
+	snap.pwSOC = 100
+	pr := buildPlannerProblem(snap, newLoadProfile(), now)
+	for _, x := range pr.horizon {
+		lt := x.Start.Local()
+		inPeak := lt.Weekday() != time.Saturday && lt.Weekday() != time.Sunday &&
+			(lt.Hour() >= 7 && lt.Hour() < 11 || lt.Hour() >= 17 && lt.Hour() < 21)
+		assert.Equal(t, inPeak, x.PWPeak, lt)
+		assert.Equal(t, inPeak && lt.Minute() == 0 && (lt.Hour() == 7 || lt.Hour() == 17), x.PWDecision, lt)
+		if inPeak {
+			assert.InDelta(t, 13500-plannerPeakBudgetWh, x.PWForceFloorWh, 1, "no history: from now")
+		}
+	}
+
+	// Once forcing, the floor comes from where PW2 began.
+	snap.forced = peakForce{window: time.Date(2026, 12, 14, 17, 0, 0, 0, time.Local), startWh: 12000}
+	pr = buildPlannerProblem(snap, newLoadProfile(), now)
+	for _, x := range pr.horizon {
+		if x.PWPeak && peakStart(x.Start).Equal(snap.forced.window) {
+			assert.InDelta(t, 12000-plannerPeakBudgetWh, x.PWForceFloorWh, 1)
+		}
+	}
 }

@@ -77,6 +77,18 @@ of a car that started by itself (the previous plan didn't have it on). Whether
 the car is charging is part of the state, so the stop is priced exactly and the
 planner starts only when it expects the run to pay.
 
+PW2 can be forced to discharge, only in a weekday peak (07–11, 17–21), decided
+at the window's start and held to its end. The planner votes it into the
+discharge arbiter while Planner Active is on, so Force On/Off and safety vetoes
+still win. Forced, PW2 covers the house and tops export up to 5kW after
+generation and B3 (so B3's discharge sets PW2's share), doesn't charge, and
+stops 5.5kWh below where it began the peak (not below the 22% reserve the
+discharge sets): it can't last a whole peak. That floor is fixed per window
+when the plan is built, from where PW2 was when the vote went on, or the
+previous plan's projection for the window start, or now; the vote drops at the
+same floor, so the plan and PW2 stop together. Whether PW2 is forced is in the
+state only in peak slots past the decision.
+
 Changes to what B3 does are kept steady by the hold margin, in every slot of
 the forward roll: a slot carries on with the last one's level unless changing
 beats it by the margin. Moving to Half or Match is free. The value function
@@ -204,9 +216,8 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
   in Go, much less after pruning. No
   sliding/coarse horizon needed; add it only if profiling says so.
 - Slot cost: `import×price − export×price − car_kWh×car_value
-  − miner_kWh×mining_value + PW2_kWh×wear + max(0, PW2−95%)×penalty (only while expecting power cuts with the grid up:
-  entering an outage above 95% is rocky; once off-grid PW2 curtails fine)
-  + miner_transition_cost`.
+  − miner_kWh×mining_value + PW2_kWh×wear + miner_transition_cost
+  + car_stop_cost`.
   Floors are infeasible; unserved load costs far more than anything else. The
   current miner mode is read from live state.
 - Terminal value: stored kWh × the base export price. The horizon ends at 06:00
@@ -224,7 +235,8 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
   choosing each slot afresh rather than snapping to grid points. The worst case
-  (78h, car plugged in throughout) takes ~15s on an M1; unplugged, ~7s. B3 is gridded at 500 Wh: at
+  (78h, car plugged in throughout, a peak every day) takes ~26s on an M1;
+  without the car ~7s plus the peaks. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
   jumps over 1.5 kW for the same cost). Finer than 500 Wh, or PW2 below
@@ -248,7 +260,7 @@ B2 generation cap) is unchanged.
 The planner minimises total dollars over the plan:
 
     import paid − export earned − car value − mining value
-      + PW2 wear + PW2 above-95% + miner changes − value of energy stored at the end
+      + PW2 wear + miner changes + early car stops − value of energy stored at the end
 
 Most settings are prices in that sum; the two margins only break near-ties.
 Each number carries this description as a `description` attribute.

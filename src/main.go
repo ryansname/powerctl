@@ -605,6 +605,9 @@ func main() {
 	})
 
 	// Launch the strategy planner
+	// Vote channel carries discharge requests from automation sources into the arbiter.
+	dischargeVoteChan := make(chan DischargeRequest, 10)
+
 	plannerChan := make(chan DisplayData, 10)
 	downstreamChans = append(downstreamChans, plannerChan)
 	SafeGo(ctx, cancel, "planner", func(ctx context.Context) {
@@ -612,6 +615,7 @@ func main() {
 			ctx,
 			plannerChan,
 			planActionChan,
+			dischargeVoteChan,
 			mqttSender,
 			loadProfilePath(resolvedDataDir),
 			battery3.CapacityKWh*1000,
@@ -622,9 +626,6 @@ func main() {
 	SafeGo(ctx, cancel, "debug-aggregator", func(ctx context.Context) {
 		debugAggregatorWorker(ctx, baselineDebugChan, dynamicDebugChan, mqttSender)
 	})
-
-	// Vote channel carries discharge requests from automation sources into the arbiter.
-	dischargeVoteChan := make(chan DischargeRequest, 10)
 
 	// Launch Powerwall 2 discharge arbiter
 	pw2DischargeChan := make(chan DisplayData, 10)
