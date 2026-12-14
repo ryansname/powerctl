@@ -258,7 +258,6 @@ func TestPlannerProblem_PeakWindowsAndFloors(t *testing.T) {
 		inPeak := lt.Weekday() != time.Saturday && lt.Weekday() != time.Sunday &&
 			(lt.Hour() >= 7 && lt.Hour() < 11 || lt.Hour() >= 17 && lt.Hour() < 21)
 		assert.Equal(t, inPeak, x.PWPeak, lt)
-		assert.Equal(t, inPeak && lt.Minute() == 0 && (lt.Hour() == 7 || lt.Hour() == 17), x.PWDecision, lt)
 		if inPeak {
 			assert.InDelta(t, 13500-plannerPeakBudgetWh, x.PWForceFloorWh, 1, "no history: from now")
 		}
@@ -272,4 +271,27 @@ func TestPlannerProblem_PeakWindowsAndFloors(t *testing.T) {
 			assert.InDelta(t, 12000-plannerPeakBudgetWh, x.PWForceFloorWh, 1)
 		}
 	}
+}
+
+func TestPeakFloor_FromWherePW2StartsForcing(t *testing.T) {
+	w := time.Date(2026, 12, 14, 17, 0, 0, 0, time.Local)
+	snap := plannerTestSnapshot()
+	assert.InDelta(t, 9000-plannerPeakBudgetWh, snap.peakFloor(w, 9000), 1e-6, "no history: from now")
+
+	for i := range 24 {
+		snap.prevSteps = append(snap.prevSteps, planner.PlanStep{
+			Start:  w.Add(time.Duration(i-6) * plannerSlot),
+			State:  planner.State{PWWh: 13000 - float64(i)*100},
+			Action: planner.Action{PWForce: i >= 15},
+		})
+	}
+	assert.InDelta(t, 13000-1500-plannerPeakBudgetWh, snap.peakFloor(w, 9000), 1e-6, "where the plan starts forcing")
+
+	for i := range snap.prevSteps {
+		snap.prevSteps[i].Action.PWForce = false
+	}
+	assert.InDelta(t, 13000-600-plannerPeakBudgetWh, snap.peakFloor(w, 9000), 1e-6, "else the window's start")
+
+	snap.forced = peakForce{window: w, startWh: 12000}
+	assert.InDelta(t, 12000-plannerPeakBudgetWh, snap.peakFloor(w, 9000), 1e-6, "once started, where it began")
 }

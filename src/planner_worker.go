@@ -232,16 +232,23 @@ func peakStart(t time.Time) time.Time {
 }
 
 // peakFloor is where a forced discharge in the peak starting at w stops: the
-// budget below where PW2 began it, or will begin it by the previous plan, or
+// budget below where PW2 began it, or will begin it by the previous plan
+// (where that plan starts forcing in the window, else the window's start),
 // failing both is now.
 func (s plannerSnapshot) peakFloor(w time.Time, pwNowWh float64) float64 {
 	start := pwNowWh
 	if s.forced.window.Equal(w) {
 		start = s.forced.startWh
 	} else {
+		atStart := false
 		for _, st := range s.prevSteps {
-			if st.Start.Equal(w) {
-				start = st.State.PWWh
+			if !peakStart(st.Start).Equal(w) || CurrentTariff(st.Start) != TariffPeak {
+				continue
+			}
+			if !atStart || st.Action.PWForce {
+				start, atStart = st.State.PWWh, true
+			}
+			if st.Action.PWForce {
 				break
 			}
 		}
@@ -402,7 +409,6 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			MiningPrice:   set["mining_value"],
 			MinerDecision: lt.Minute() == 0 && (lt.Hour() == morning || lt.Hour() == evening),
 			PWPeak:        peak,
-			PWDecision:    peak && CurrentTariff(t.Add(-plannerSlot)) != TariffPeak,
 		}
 		b2Slots[i] = planner.B2Slot{Start: t, Solar5W: siteKW * 1000 * solarMultiplier5, Solar1W: h[i].Solar1W}
 	}

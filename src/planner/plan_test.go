@@ -2,6 +2,7 @@ package planner
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -231,7 +232,6 @@ func BenchmarkSolve78h(b *testing.B) {
 		x.CarPluggedIn = true
 		x.MinerDecision = hour%12 == 9 && x.Start.Minute() == 0
 		x.PWPeak = hour >= 7 && hour < 11 || hour >= 17 && hour < 21 // every day: the worst case
-		x.PWDecision = x.PWPeak && x.Start.Minute() == 0 && (hour == 7 || hour == 17)
 	})
 	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh / 2, CarShortWh: 20000}
 	w := testWeights()
@@ -327,27 +327,32 @@ func TestSolve_HoldMarginSteadiesEverySlot(t *testing.T) {
 	assert.Less(t, held, free)
 }
 
-// A full PW2 before a well-paid peak, with a sunny afternoon after to refill
-// it: force the discharge, for the whole window; outside it, never.
-func TestSolve_ForcesPW2ForAWholePeakWhenItPays(t *testing.T) {
+// A full PW2 before a well-paid 4h peak, with a sunny afternoon after to
+// refill it. Its 5.5kWh budget lasts under 3h alongside B3, and once spent PW2
+// soaks up B3's export, so forcing starts late and runs to the end.
+func TestSolve_ForcesPW2LateInAPeakWhenItPays(t *testing.T) {
 	p := DefaultParams(tenMin)
 	h := horizon(48, func(i int, x *PlanSlot) {
 		x.BaseLoadW = 500
-		if i < 12 {
-			x.PWPeak, x.PWDecision, x.ExportPrice = true, i == 0, 0.30
+		if i < 24 {
+			x.PWPeak, x.ExportPrice = true, 0.30
+			x.PWForceFloorWh = p.PWCapacityWh - 5500
 		} else {
 			x.Solar2W = 4000 // refills PW2, all of it sellable otherwise
 		}
 	})
 	s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
 	w := testWeights()
+	w.StorageValue = 0.14 // as in production: what's left could at least be sold
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
+	first := slices.IndexFunc(plan.Steps, func(st PlanStep) bool { return st.Action.PWForce })
+	assert.GreaterOrEqual(t, first, 3, "not from the start")
 	for i, st := range plan.Steps {
-		assert.Equal(t, i < 12, st.Action.PWForce, st.Start)
+		assert.Equal(t, i >= first && i < 24, st.Action.PWForce, st.Start)
 	}
 
 	// At 0.10 export there's no point.
-	for i := range 12 {
+	for i := range 24 {
 		h[i].ExportPrice = 0.10
 	}
 	for _, st := range Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps {
@@ -355,18 +360,15 @@ func TestSolve_ForcesPW2ForAWholePeakWhenItPays(t *testing.T) {
 	}
 }
 
-// Mid-peak the previous plan's choice holds, whatever it was.
-func TestSolve_KeepsThePeakDecisionMidWindow(t *testing.T) {
+// Once forcing has started it holds to the end of the peak, even when it no
+// longer pays.
+func TestSolve_ForcingHoldsToTheEndOfThePeak(t *testing.T) {
 	p := DefaultParams(tenMin)
 	h := horizon(12, func(i int, x *PlanSlot) {
-		x.BaseLoadW, x.PWPeak, x.ExportPrice = 500, i < 6, 0.30
+		x.BaseLoadW, x.PWPeak, x.ExportPrice = 500, i < 6, 0.05
 	})
 	s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
-	prev := Action{Mode: Match}
-	for _, st := range Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, &prev).Steps {
-		assert.False(t, st.Action.PWForce, st.Start)
-	}
-	prev.PWForce = true
+	prev := Action{Mode: Match, PWForce: true}
 	for i, st := range Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, &prev).Steps {
 		assert.Equal(t, i < 6, st.Action.PWForce, st.Start)
 	}

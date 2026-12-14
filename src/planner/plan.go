@@ -44,9 +44,10 @@ type PlanSlot struct {
 	MiningPrice   float64 // $/kWh the miner earns; follows BTC/NZD, so per slot
 	MinerDecision bool    // the miner may change mode at the start of this slot
 	// PWPeak marks a peak-tariff slot, the only time PW2 may be forced to
-	// discharge. Whether it is is decided at PWDecision, the window's first
-	// slot, and held to the window's end.
-	PWPeak, PWDecision bool
+	// discharge. Forcing may start in any peak slot and holds to the window's
+	// end: once PW2's budget is spent it is back to self-consumption and soaks
+	// up B3's export, so it pays to finish late, not start early.
+	PWPeak bool
 }
 
 // Grid sets the resolution of the state the planner searches over. Values
@@ -158,12 +159,8 @@ func (s *solver) size(t int) int {
 // previous plan's first-slot choice (nil if none), kept unless beaten by
 // w.HoldMargin. The car counts as charging only if prev had it on, so a car
 // that started by itself gets one free stop; PW2 is forced only if prev forced
-// it, and with no prev a plan starting mid-peak decides afresh.
+// it.
 func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, prev *Action) Plan {
-	if prev == nil && len(h) > 0 && h[0].PWPeak && !h[0].PWDecision {
-		h = slices.Clone(h)
-		h[0].PWDecision = true
-	}
 	s := &solver{
 		p:         p,
 		w:         w,
@@ -182,7 +179,7 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 	s.pwStates = make([]int, len(h)+1)
 	for t := range s.pwStates {
 		s.pwStates[t] = 1
-		if t < len(h) && h[t].PWPeak && !h[t].PWDecision {
+		if t > 0 && t < len(h) && h[t].PWPeak && h[t-1].PWPeak {
 			s.pwStates[t] = 2
 		}
 	}
@@ -317,10 +314,10 @@ func (s *solver) scan(t int, st State, r running, visit func(bd Breakdown, score
 	}
 	forces := []bool{false}
 	switch {
-	case x.PWDecision && !x.GridDown:
+	case x.PWPeak && r.pw:
+		forces = []bool{true}
+	case x.PWPeak && !x.GridDown:
 		forces = []bool{false, true}
-	case x.PWPeak && !x.PWDecision:
-		forces = []bool{r.pw}
 	}
 
 	consider := func(a Action) Flows {
@@ -573,8 +570,8 @@ func (s *solver) allowed(t int, st State, r running, a Action) bool {
 	switch {
 	case x.GridDown && a.Miner != MinerOff,
 		!x.GridDown && !x.MinerDecision && a.Miner != r.miner,
-		a.PWForce && (!x.PWPeak || x.GridDown && x.PWDecision),
-		x.PWPeak && !x.PWDecision && a.PWForce != r.pw,
+		a.PWForce && (!x.PWPeak || x.GridDown && !r.pw),
+		x.PWPeak && r.pw && !a.PWForce,
 		a.Car != CarOff && (!x.CarPluggedIn || st.CarShortWh <= 0),
 		a.Mode == Exact:
 		return false

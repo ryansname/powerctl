@@ -77,17 +77,20 @@ of a car that started by itself (the previous plan didn't have it on). Whether
 the car is charging is part of the state, so the stop is priced exactly and the
 planner starts only when it expects the run to pay.
 
-PW2 can be forced to discharge, only in a weekday peak (07–11, 17–21), decided
-at the window's start and held to its end. The planner votes it into the
+PW2 can be forced to discharge, only in a weekday peak (07–11, 17–21). Forcing
+may start in any peak slot and holds to the window's end: once its budget is
+spent PW2 is back to self-consumption and soaks up B3's export for the rest of
+the peak, so the planner starts late enough to finish at the end. The planner votes it into the
 discharge arbiter while Planner Active is on, so Force On/Off and safety vetoes
 still win. Forced, PW2 covers the house and tops export up to 5kW after
 generation and B3 (so B3's discharge sets PW2's share), doesn't charge, and
 stops 5.5kWh below where it began the peak (not below the 22% reserve the
 discharge sets): it can't last a whole peak. That floor is fixed per window
 when the plan is built, from where PW2 was when the vote went on, or the
-previous plan's projection for the window start, or now; the vote drops at the
+previous plan's projection for where it starts forcing (else the window
+start), or now; the vote drops at the
 same floor, so the plan and PW2 stop together. Whether PW2 is forced is in the
-state only in peak slots past the decision.
+state only in peak slots past a window's first.
 
 Changes to what B3 does are kept steady by the hold margin, in every slot of
 the forward roll: a slot carries on with the last one's level unless changing
@@ -235,7 +238,7 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
   choosing each slot afresh rather than snapping to grid points. The worst case
-  (78h, car plugged in throughout, a peak every day) takes ~21s on an M1;
+  (78h, car plugged in throughout, a peak every day) takes ~28s on an M1;
   without the car ~7s plus the peaks. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
