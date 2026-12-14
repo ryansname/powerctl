@@ -235,7 +235,7 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
   choosing each slot afresh rather than snapping to grid points. The worst case
-  (78h, car plugged in throughout, a peak every day) takes ~26s on an M1;
+  (78h, car plugged in throughout, a peak every day) takes ~21s on an M1;
   without the car ~7s plus the peaks. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and

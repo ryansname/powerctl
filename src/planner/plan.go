@@ -184,8 +184,17 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 		}
 	}
 	end := len(h)
+	// One allocation for the whole table: hundreds of MB in per-slot pieces
+	// spent a quarter of the solve in the allocator.
+	total := 0
+	for t := range s.pwStates {
+		total += s.size(t)
+	}
+	table := make([]float64, total)
 	s.v = make([][]float64, len(h)+1)
-	s.v[end] = make([]float64, s.size(end))
+	for t := range s.v {
+		s.v[t], table = table[:s.size(t):s.size(t)], table[s.size(t):]
+	}
 	for b := range s.b3 {
 		for q := range s.pw {
 			value := -s.terminal(State{B3Wh: s.b3[b], PWWh: s.pw[q]})
@@ -199,7 +208,6 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 		}
 	}
 	for t := len(h) - 1; t >= 0; t-- {
-		s.v[t] = make([]float64, s.size(t))
 		s.sweep(t)
 	}
 	r0 := running{miner0, prev != nil && prev.Car != CarOff, prev != nil && prev.PWForce}
