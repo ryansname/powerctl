@@ -122,7 +122,8 @@ type solver struct {
 	pwStates []int
 	// v[t] is the minimum cost from the start of slot t to the end of the
 	// horizon, for every grid state; v[len(h)] is minus the terminal value.
-	v [][]float64
+	// float32 (a few hundred MB otherwise): dollars to well under a cent.
+	v [][]float32
 }
 
 // running is what carries between slots besides the batteries: the miner's
@@ -170,12 +171,15 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 		h:         h,
 		b3:        axis(p.B3FloorWh, p.B3CapacityWh, g.B3StepWh),
 		pw:        axis(p.PWFloorWh, p.PWCapacityWh, g.PWStepWh),
-		car:       carAxis(s0.CarShortWh, g.CarLevels),
 		carStates: 1,
 	}
+	// The car only adds to the state if it could charge: plugged in at some
+	// point and below its limit.
+	levels := 1
 	if s0.CarShortWh > 0 && slices.ContainsFunc(h, func(x PlanSlot) bool { return x.CarPluggedIn }) {
-		s.carStates = 2
+		levels, s.carStates = g.CarLevels, 2
 	}
+	s.car = carAxis(s0.CarShortWh, levels)
 	s.pwStates = make([]int, len(h)+1)
 	for t := range s.pwStates {
 		s.pwStates[t] = 1
@@ -190,8 +194,8 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 	for t := range s.pwStates {
 		total += s.size(t)
 	}
-	table := make([]float64, total)
-	s.v = make([][]float64, len(h)+1)
+	table := make([]float32, total)
+	s.v = make([][]float32, len(h)+1)
 	for t := range s.v {
 		s.v[t], table = table[:s.size(t):s.size(t)], table[s.size(t):]
 	}
@@ -201,7 +205,7 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 			for c := range s.car {
 				for m := MinerOff; m <= MinerStandard; m++ {
 					for on := range s.carStates {
-						s.v[end][s.idx(end, b, q, c, running{m, on == 1, false})] = value
+						s.v[end][s.idx(end, b, q, c, running{m, on == 1, false})] = float32(value)
 					}
 				}
 			}
@@ -233,7 +237,7 @@ func (s *solver) sweep(t int) {
 						for m := MinerOff; m <= MinerStandard; m++ {
 							for pw := range s.pwStates[t] {
 								s.sweepState(t, st, running{m, false, pw == 1}, func(carOn bool, v float64) {
-									s.v[t][s.idx(t, b, q, c, running{m, carOn, pw == 1})] = v
+									s.v[t][s.idx(t, b, q, c, running{m, carOn, pw == 1})] = float32(v)
 								})
 							}
 						}
@@ -409,7 +413,7 @@ func (s *solver) lookup(t int, st State, r running) float64 {
 	p0, p1, fp := bracket(s.pw, st.PWWh)
 	c0, c1, fc := bracket(s.car, st.CarShortWh)
 	v := s.v[t]
-	at := func(b, p, c int) float64 { return v[s.idx(t, b, p, c, r)] }
+	at := func(b, p, c int) float64 { return float64(v[s.idx(t, b, p, c, r)]) }
 	lerp := func(a, b, f float64) float64 { return a + (b-a)*f }
 	return lerp(
 		lerp(lerp(at(b0, p0, c0), at(b0, p0, c1), fc), lerp(at(b0, p1, c0), at(b0, p1, c1), fc), fp),
