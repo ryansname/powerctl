@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -353,4 +354,40 @@ func TestBuildTOUTariffPeakWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// covers: DISCHARGE-PASSIVE-3
+func TestDischargeArbiter_AdoptsADischargeRunningAtStartup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	data := make(chan DisplayData)
+	votes := make(chan DischargeRequest)
+	out := make(chan MQTTMessage, 100)
+	go dischargeArbiter(ctx, data, votes, NewMQTTSender(out))
+
+	tick := DisplayData{TopicData: map[string]any{
+		TopicPW2DischargeMode: &StringTopicData{Current: PW2DischargeModeAuto},
+		TopicPW2OperationMode: &StringTopicData{Current: pw2TimeBasedControl},
+		TopicPW2BackupReserve: &FloatTopicData{Current: 21},
+	}}
+	sentSelfConsumption := func() bool {
+		found := false
+		for len(out) > 0 {
+			if strings.Contains(string((<-out).Payload), "self_consumption") {
+				found = true
+			}
+		}
+		return found
+	}
+
+	// Restarted mid-peak: PW2 is already discharging and the planner still wants it.
+	votes <- DischargeRequest{Source: plannerVoteSource, Want: VoteOn}
+	data <- tick
+	data <- tick
+	assert.False(t, sentSelfConsumption())
+
+	votes <- DischargeRequest{Source: plannerVoteSource, Want: VoteNoOpinion}
+	data <- tick
+	data <- tick
+	assert.True(t, sentSelfConsumption(), "the end of the peak hands PW2 back to self-consumption")
 }

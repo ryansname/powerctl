@@ -223,10 +223,16 @@ func dischargeArbiter(
 				requestModeUpdate(sender)
 				lastSent = now
 				lastSentDesired = desired
-			} else if desired && actual && time.Since(lastTOURefresh) >= time.Hour {
-				log.Println("Discharge arbiter: refreshing discharge state")
-				startDischarge(sender, backupReserve)
-				lastTOURefresh = now
+			} else if desired && actual {
+				// covers: DISCHARGE-PASSIVE-3 — a discharge already running
+				// (e.g. from before a restart) is ours once we want it, so the
+				// return to Passive cleans it up.
+				lastSentDesired = true
+				if time.Since(lastTOURefresh) >= time.Hour {
+					log.Println("Discharge arbiter: refreshing discharge state")
+					startDischarge(sender, backupReserve)
+					lastTOURefresh = now
+				}
 			}
 
 		case req := <-voteChan:

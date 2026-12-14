@@ -32,6 +32,7 @@ Tests reference tags via `// covers: <tag>` comments or test names that include 
 
 - **DISCHARGE-PASSIVE-1** — When user mode is `Auto` and no automation request is active, manual changes made from the Tesla app or HA are respected and not reverted.
 - **DISCHARGE-PASSIVE-2** — When the system transitions from active discharge to passive (`Auto` with no active requests), Tesla is returned to Self-Consumption and the baseline tariff is restored.
+- **DISCHARGE-PASSIVE-3** — A discharge already running when an automation starts requesting it (e.g. across a restart) is treated as commanded, so the later return to passive cleans it up.
 
 ## Startup
 
@@ -46,3 +47,4 @@ Sanity-check scenarios; each is satisfied by the tags listed.
 - **Power-cut prep lifecycle** — Power-cut prep arms and SOC reaches 90%; system discharges. User disarms prep; system returns Tesla to Self-Consumption. (DISCHARGE-AUTO-2, DISCHARGE-PASSIVE-2)
 - **Safety overrides discharge** — Power-cut prep active (wants discharge) but a battery-low automation vetoes. In Auto, no discharge. User picks Force On; discharge engages anyway. (DISCHARGE-AUTO-1, DISCHARGE-USER-3)
 - **Rapid toggle resilience** — User flips Force On then Force Off within seconds while a Tesla command is still propagating. The Force Off takes effect. (DISCHARGE-RECON-3)
+- **Restart mid-discharge** — The system restarts while Tesla is discharging and an automation still wants it. When the request ends, Tesla returns to Self-Consumption. (DISCHARGE-PASSIVE-3)
