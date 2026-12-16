@@ -162,6 +162,17 @@ type Slot struct {
 	// can't cover is unserved (the house goes dark) — and nothing exported, so a
 	// surplus PW2 can't absorb is curtailed by the frequency shift.
 	GridDown bool
+	// Hours is how long the slot lasts; 0 means Params.SlotHours. Slots far out
+	// are longer: they only steer the near ones, so coarse is enough.
+	Hours float64
+}
+
+// hours is the slot's length in hours.
+func (x Slot) hours(p Params) float64 {
+	if x.Hours > 0 {
+		return x.Hours
+	}
+	return p.SlotHours
 }
 
 // Action is the planner's choice for one slot.
@@ -199,7 +210,7 @@ type Flows struct {
 // the cable and B3 limits bound the Multiplus first, PW2 then absorbs or covers
 // what the house is left with, and only then does the grid see anything.
 func Step(p Params, s State, a Action, x Slot) (State, Flows) {
-	h := p.SlotHours
+	h := x.hours(p)
 	var f Flows
 
 	car := 0.0

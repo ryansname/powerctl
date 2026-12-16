@@ -85,10 +85,61 @@ func TestBuildPlannerProblem_HorizonRunsTo6amThreeDaysOn(t *testing.T) {
 	pr := buildPlannerProblem(plannerTestSnapshot(), newLoadProfile(), now)
 
 	assert.Equal(t, time.Date(2026, 12, 14, 13, 0, 0, 0, time.Local), pr.horizon[0].Start)
-	last := pr.horizon[len(pr.horizon)-1].Start
-	assert.Equal(t, time.Date(2026, 12, 17, 5, 50, 0, 0, time.Local), last)
+	last := pr.horizon[len(pr.horizon)-1]
+	assert.Equal(t, time.Date(2026, 12, 17, 5, 0, 0, 0, time.Local), last.Start)
+	assert.InDelta(t, 1, last.Hours, 1e-9, "the far end is in hours")
 	assert.InDelta(t, 0.2*75000, pr.state.CarShortWh, 1e-6)
 	assert.InDelta(t, 21750, pr.state.B3Wh, 1e-6)
+}
+
+func TestCoarsenHorizon_TiersLineUpAndConserveEnergy(t *testing.T) {
+	start := time.Date(2026, 12, 14, 13, 10, 0, 0, time.Local)
+	fine := make([]planner.PlanSlot, 6*30) // 30 hours
+	for i := range fine {
+		fine[i].Start = start.Add(time.Duration(i) * plannerSlot)
+		fine[i].Solar2W = float64(i)
+		fine[i].ImportPrice = ImportPrice(fine[i].Start)
+	}
+	fine[45].MinerDecision = true // 20:40: can't sit inside a merged slot
+
+	h := coarsenHorizon(fine)
+	var fineWh, coarseWh float64
+	for _, x := range fine {
+		fineWh += x.Solar2W * plannerSlot.Hours()
+	}
+	for i, x := range h {
+		hours := x.Hours
+		if hours == 0 {
+			hours = plannerSlot.Hours()
+		}
+		coarseWh += x.Solar2W * hours
+		slot := time.Duration(hours * float64(time.Hour))
+		assert.True(t, x.Start.Truncate(slot).Equal(x.Start), "slot %d at %v starts on its length", i, x.Start)
+		if i > 0 {
+			prev := h[i-1]
+			assert.True(t, x.Start.Sub(prev.Start) > 0)
+		}
+		if x.Start.Sub(start) < 6*time.Hour {
+			assert.Zero(t, x.Hours, "the first 6 hours stay at 10 min")
+		}
+	}
+	assert.InDelta(t, fineWh, coarseWh, 1e-6)
+	assert.Less(t, len(h), len(fine)/2)
+
+	at := func(hh, mm int) planner.PlanSlot {
+		for _, x := range h {
+			if x.Start.Equal(time.Date(2026, 12, 14, hh, mm, 0, 0, time.Local)) {
+				return x
+			}
+		}
+		t.Fatalf("no slot at %02d:%02d", hh, mm)
+		return planner.PlanSlot{}
+	}
+	assert.Zero(t, at(19, 10).Hours, "19:10 waits for 19:30 to line up")
+	assert.InDelta(t, 0.5, at(19, 30).Hours, 1e-9)
+	assert.Zero(t, at(20, 30).Hours, "20:30-21:00 holds the 20:40 decision, so it stays fine")
+	assert.True(t, at(20, 40).MinerDecision)
+	assert.InDelta(t, 0.5, at(21, 0).Hours, 1e-9)
 }
 
 func TestBuildPlannerProblem_PricesAndMinerDecisions(t *testing.T) {
@@ -294,4 +345,32 @@ func TestPeakFloor_FromWherePW2StartsForcing(t *testing.T) {
 
 	snap.forced = peakForce{window: w, startWh: 12000}
 	assert.InDelta(t, 12000-plannerPeakBudgetWh, snap.peakFloor(w, 9000), 1e-6, "once started, where it began")
+}
+
+// The planner's worst case (BenchmarkSolve78h) on the coarsened horizon it
+// actually solves.
+func BenchmarkSolveCoarse78h(b *testing.B) {
+	p := planner.DefaultParams(plannerSlot.Hours())
+	start := time.Date(2026, 12, 14, 0, 10, 0, 0, time.Local) // Monday
+	fine := make([]planner.PlanSlot, 468)
+	for i := range fine {
+		x := &fine[i]
+		x.Start = start.Add(time.Duration(i) * plannerSlot)
+		hour := x.Start.Hour()
+		x.ImportPrice, x.ExportPrice, x.MiningPrice = 0.30, 0.10, 0.05
+		x.BaseLoadW = 1000
+		if hour >= 7 && hour < 19 {
+			x.Solar1W, x.Solar2W, x.Solar34W = 3000, 3000, 4000
+		}
+		x.CarPluggedIn = true
+		x.MinerDecision = hour%12 == 9 && x.Start.Minute() == 0
+		x.PWPeak = hour >= 7 && hour < 11 || hour >= 17 && hour < 21
+	}
+	h := coarsenHorizon(fine)
+	s0 := planner.State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh / 2, CarShortWh: 20000}
+	w := planner.Weights{CarValue: 0.25, PWWear: 0.05, Unserved: 1, StorageValue: 0.14, MinerTransition: 0.1, HoldMargin: 0.02}
+	b.ReportMetric(float64(len(h)), "slots")
+	for b.Loop() {
+		planner.Solve(p, w, planner.DefaultGrid, h, s0, planner.MinerOff, nil)
+	}
 }

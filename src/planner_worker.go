@@ -436,7 +436,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 			MinerHurdle:     set["miner_hurdle"],
 			HoldMargin:      set["hold_margin"],
 		},
-		horizon: h,
+		horizon: coarsenHorizon(h),
 		state: planner.State{
 			B3Wh:       s.b3SOC / 100 * s.b3CapacityWh,
 			PWWh:       s.pwSOC / 100 * p.PWCapacityWh,
@@ -444,6 +444,71 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 		},
 		miner: s.miner,
 	}
+}
+
+// plannerTiers sets how long slots are by how far out they start: the near
+// hours at full resolution, coarser after. Only slot 0 is acted on and the plan
+// is redone every 10 min, so far slots only need to steer the near ones.
+var plannerTiers = []struct {
+	from time.Duration
+	slot time.Duration
+}{
+	{0, plannerSlot},
+	{6 * time.Hour, 30 * time.Minute},
+	{24 * time.Hour, time.Hour},
+}
+
+// coarsenHorizon merges the 10-min horizon into the tiers' slot lengths,
+// averaging the powers. A merged slot starts on a multiple of its length (so
+// it lines up with peaks and price changes) and never mixes slots that differ
+// in anything that isn't averaged; until one fits, slots stay at 10 min.
+func coarsenHorizon(h []planner.PlanSlot) []planner.PlanSlot {
+	if len(h) == 0 {
+		return h
+	}
+	out := make([]planner.PlanSlot, 0, len(h))
+	for i := 0; i < len(h); {
+		x := h[i]
+		slot := plannerSlot
+		for _, tier := range plannerTiers {
+			if x.Start.Sub(h[0].Start) >= tier.from {
+				slot = tier.slot
+			}
+		}
+		n := int(slot / plannerSlot)
+		if n <= 1 || !x.Start.Truncate(slot).Equal(x.Start) || i+n > len(h) || !mergeable(h[i:i+n]) {
+			out = append(out, x)
+			i++
+			continue
+		}
+		m := x
+		m.Solar1W, m.Solar2W, m.Solar34W, m.B2W, m.BaseLoadW = 0, 0, 0, 0, 0
+		for _, y := range h[i : i+n] {
+			m.Solar1W += y.Solar1W / float64(n)
+			m.Solar2W += y.Solar2W / float64(n)
+			m.Solar34W += y.Solar34W / float64(n)
+			m.B2W += y.B2W / float64(n)
+			m.BaseLoadW += y.BaseLoadW / float64(n)
+		}
+		m.Hours = slot.Hours()
+		out = append(out, m)
+		i += n
+	}
+	return out
+}
+
+// mergeable reports whether these slots agree on everything coarsenHorizon
+// doesn't average. A miner decision may only open the merged slot.
+func mergeable(xs []planner.PlanSlot) bool {
+	a := xs[0]
+	for _, b := range xs[1:] {
+		if b.MinerDecision || b.GridDown != a.GridDown || b.PWPeak != a.PWPeak ||
+			b.CarPluggedIn != a.CarPluggedIn || b.PWForceFloorWh != a.PWForceFloorWh ||
+			b.ImportPrice != a.ImportPrice || b.ExportPrice != a.ExportPrice || b.MiningPrice != a.MiningPrice {
+			return false
+		}
+	}
+	return true
 }
 
 // replanTrigger decides when to plan: on the fixed cadence, and as soon as the
@@ -702,18 +767,27 @@ func publishPlan(sender *MQTTSender, p planner.Plan, problem plannerProblem, too
 		"miner_reason": minerReason(p, problem.weights.MinerHurdle),
 	})
 
-	n := len(p.Steps)
-	modes, b3, pw := make([]string, n), make([]float64, n), make([]float64, n)
-	mp2, miner, car := make([]float64, n), make([]float64, n), make([]float64, n)
+	// Published at 10 min throughout: a longer slot repeats its action and
+	// powers, and the stored energy runs in a line to the next slot's.
+	var modes []string
+	var b3, pw, mp2, miner, car []float64
 	kw := func(w float64) float64 { return math.Round(w/100) / 10 }
 	var imp, exp, cost float64
 	for i, st := range p.Steps {
-		modes[i] = actionLabel(st.Action)
-		b3[i] = math.Round(st.State.B3Wh/100) / 10
-		pw[i] = math.Round(st.State.PWWh/100) / 10
-		mp2[i] = kw(st.Flows.MP2W) // + charging B3, − discharging
-		miner[i] = kw(st.Flows.MinerWh / plannerSlot.Hours())
-		car[i] = kw(st.Flows.CarWh / plannerSlot.Hours())
+		end := st.State
+		if i+1 < len(p.Steps) {
+			end = p.Steps[i+1].State
+		}
+		n := max(1, int(math.Round(st.Hours/plannerSlot.Hours())))
+		for k := range n {
+			f := float64(k) / float64(n)
+			modes = append(modes, actionLabel(st.Action))
+			b3 = append(b3, math.Round((st.State.B3Wh+f*(end.B3Wh-st.State.B3Wh))/100)/10)
+			pw = append(pw, math.Round((st.State.PWWh+f*(end.PWWh-st.State.PWWh))/100)/10)
+			mp2 = append(mp2, kw(st.Flows.MP2W)) // + charging B3, − discharging
+			miner = append(miner, kw(st.Flows.MinerWh/st.Hours))
+			car = append(car, kw(st.Flows.CarWh/st.Hours))
+		}
 		imp += st.Flows.ImportWh
 		exp += st.Flows.ExportWh
 		cost += st.Cost.Total()

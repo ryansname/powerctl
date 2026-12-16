@@ -66,6 +66,7 @@ var DefaultGrid = Grid{B3StepWh: 500, PWStepWh: 500, CarLevels: 5}
 // PlanStep is one slot of the plan, rolled forward from the actual state.
 type PlanStep struct {
 	Start  time.Time
+	Hours  float64 // the slot's length
 	Action Action
 	State  State // at the start of the slot
 	Flows  Flows
@@ -452,7 +453,7 @@ func (s *solver) roll(t0 int, st State, r running, a Action) []PlanStep {
 		}
 		next, f := Step(s.p, st, a, s.h[t].Slot)
 		c := s.stepCost(s.h[t], st, r, a, f)
-		steps = append(steps, PlanStep{Start: s.h[t].Start, Action: a, State: st, Flows: f, Cost: c})
+		steps = append(steps, PlanStep{Start: s.h[t].Start, Hours: s.h[t].hours(s.p), Action: a, State: st, Flows: f, Cost: c})
 		st, r = next, after(a)
 	}
 	return steps
@@ -482,7 +483,7 @@ func (s *solver) counterpart(t int, st State, r running, chosen Action) Action {
 	x := s.h[t]
 	_, f := Step(s.p, st, chosen, x.Slot)
 	_, idle := Step(s.p, st, Action{Mode: Fixed, Car: chosen.Car, Miner: chosen.Miner, PWForce: chosen.PWForce}, x.Slot)
-	h := s.p.SlotHours
+	h := x.hours(s.p)
 	flipped := x
 	if short := (idle.PWDischargeWh + idle.ImportWh + idle.UnservedWh) / h; short > 1e-6 {
 		flipped.Solar1W += short + s.p.B3MaxChargeW

@@ -237,9 +237,15 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
   (export versus mining).
 - Built (`Solve` in `src/planner/plan.go`): the value function is solved
   backward over the grid, then the plan is rolled forward from the actual state,
-  choosing each slot afresh rather than snapping to grid points. The worst case
-  (78h, car plugged in throughout, a peak every day) takes ~28s on an M1;
-  without the car ~7s plus the peaks. B3 is gridded at 500 Wh: at
+  choosing each slot afresh rather than snapping to grid points. Slots are
+  10 min for the first 6h, 30 min to 24h and 1h after (`coarsenHorizon`,
+  averaging powers, each merged slot starting on a multiple of its length and
+  never spanning a price, peak, outage or miner-decision change): only slot 0
+  is acted on and the plan is redone every 10 min, so far slots only steer the
+  near ones. Slot 0 and B3 at 6h matched the all-10-min solve in the tests;
+  the published plan is expanded back to 10 min. The worst case (78h, car
+  plugged in throughout, a peak every day) takes ~6.5s on an M1, ~26s at
+  10 min throughout. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
   jumps over 1.5 kW for the same cost). Finer than 500 Wh, or PW2 below
