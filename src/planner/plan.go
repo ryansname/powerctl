@@ -11,7 +11,9 @@ import (
 // Weights are the preferences the planner trades off, in dollars. They live in
 // HA so they can be tuned by watching the plan.
 type Weights struct {
-	CarValue float64 // $/kWh into the car while it is short of target
+	// CarValue is what a kWh into an empty car is worth, falling in a straight
+	// line to $0 at full: the first 10% matters far more than the last.
+	CarValue float64
 	// CarStop is charged for stopping the car while it's plugged in and still
 	// short, so it charges in runs rather than flickering. Stopping when it's
 	// full, or when it's unplugged, is free.
@@ -377,6 +379,7 @@ func (s *solver) evaluate(t int, x PlanSlot, st State, r running, a Action) (Bre
 // stepCost is the cost of taking a in one slot, changes from r included.
 func (s *solver) stepCost(x PlanSlot, st State, r running, a Action, f Flows) Breakdown {
 	b := s.slotCost(x, f)
+	b.Car = -s.carValue(st, f.CarWh)
 	b.Action = a
 	if a.Miner != r.miner && !x.GridDown {
 		b.Miner = s.w.MinerTransition * math.Abs(s.p.MinerW[a.Miner]-s.p.MinerW[r.miner]) / s.p.MinerW[MinerStandard]
@@ -387,11 +390,20 @@ func (s *solver) stepCost(x PlanSlot, st State, r running, a Action, f Flows) Br
 	return b
 }
 
+// carValue is what wh more in the car is worth, from where st has it: CarValue
+// per kWh at empty, falling linearly to 0 at full, taken at the charge's middle.
+func (s *solver) carValue(st State, wh float64) float64 {
+	if wh <= 0 {
+		return 0
+	}
+	mid := s.p.CarLimitWh - st.CarShortWh + wh/2
+	return wh / 1000 * s.w.CarValue * max(0, 1-mid/s.p.CarCapacityWh)
+}
+
 func (s *solver) slotCost(x PlanSlot, f Flows) Breakdown {
 	return Breakdown{
 		Import:   f.ImportWh / 1000 * x.ImportPrice,
 		Export:   -f.ExportWh / 1000 * x.ExportPrice,
-		Car:      -f.CarWh / 1000 * s.w.CarValue,
 		Mining:   -f.MinerWh / 1000 * x.MiningPrice,
 		PWWear:   (f.PWChargeWh + f.PWDischargeWh) / 1000 * s.w.PWWear,
 		Unserved: f.UnservedWh / 1000 * s.w.Unserved,

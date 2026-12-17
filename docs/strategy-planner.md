@@ -218,7 +218,7 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
 - ≈ 57k × 22 × 288 ≈ 360M step evaluations as an upper bound — a second or two
   in Go, much less after pruning. No
   sliding/coarse horizon needed; add it only if profiling says so.
-- Slot cost: `import×price − export×price − car_kWh×car_value
+- Slot cost: `import×price − export×price − car_kWh×car_value×(1 − car_SOC)
   − miner_kWh×mining_value + PW2_kWh×wear + miner_transition_cost
   + car_stop_cost`.
   Floors are infeasible; unserved load costs far more than anything else. The
@@ -276,7 +276,7 @@ Each number carries this description as a `description` attribute.
 
 | Setting | Unit | Meaning |
 |---|---|---|
-| Car Charging Value | $/kWh | Worth of a kWh into the car while below its charge limit |
+| Car Value When Empty | $/kWh | Worth of a kWh into an empty car, falling linearly to $0 at 100% (taken at the slot's mid-charge); only charged up to the limit |
 | PW2 Wear Cost | $/kWh | Per kWh in or out of PW2; makes B3 go first |
 | Mining Value | $/kWh | What a kWh into the miner earns; follows BTC/NZD |
 | Miner Change Cost | $ | Per miner mode change, pro rata by watts |
@@ -288,7 +288,7 @@ Each number carries this description as a `description` attribute.
 | Assumed Outage Length | h | How long a current/expected outage is planned to last |
 | Miner Morning / Evening Decision Hour | h | The miner's two daily decision points |
 | B2 Effective Capacity | kWh | What B2 really holds |
-| Car Battery Capacity | kWh | Converts car % to kWh |
+| Car Battery Capacity | kWh | Converts car % to kWh, and where the car is on its value line |
 
 Prices come from the shared Octopus constants (`ImportPrice`, `ExportPrice`).
 

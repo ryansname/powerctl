@@ -373,3 +373,22 @@ func TestSolve_ForcingHoldsToTheEndOfThePeak(t *testing.T) {
 		assert.Equal(t, i < 6, st.Action.PWForce, st.Start)
 	}
 }
+
+// A kWh into the car is worth less the fuller it is: at night power a car at
+// 20% (worth $0.48/kWh) charges, one at 80% ($0.12/kWh) waits.
+func TestSolve_CarValueFallsWithItsCharge(t *testing.T) {
+	p := DefaultParams(tenMin)
+	w := testWeights()
+	w.CarValue, w.CarStop = 0.60, 0
+	h := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW, x.ImportPrice, x.CarPluggedIn = 500, 0.22, true })
+	carWh := func(soc float64) float64 {
+		s0 := State{B3Wh: p.B3FloorWh, PWWh: p.PWFloorWh, CarShortWh: (1 - soc) * p.CarCapacityWh}
+		wh := 0.0
+		for _, st := range Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps {
+			wh += st.Flows.CarWh
+		}
+		return wh
+	}
+	assert.Greater(t, carWh(0.20), 5000.0)
+	assert.Zero(t, carWh(0.80))
+}

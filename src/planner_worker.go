@@ -79,8 +79,8 @@ type plannerSetting struct {
 // Standard (82 TH/s at 1,360W) at 145T difficulty that is 1.05e-6 BTC/kWh, or
 // $0.09/kWh at NZD 87k per BTC. It halves with the 2028 block-reward halving.
 var plannerSettings = []plannerSetting{
-	{"car_value", "Car Charging Value", unitNZDPerKWh, "mdi:car-electric", 0, 1, 0.01, 0.30,
-		"What a kWh into the car is worth while it is below its charge limit. Above the export price, surplus goes to the car before being sold."},
+	{"car_value_empty", "Car Value When Empty", unitNZDPerKWh, "mdi:car-electric", 0, 2, 0.01, 0.60,
+		"What a kWh into an empty car is worth. It falls in a straight line to $0 at 100%, so at 50% it's half this: the car charges from surplus first, and only buys from the grid when low. Car Stop Cost pushes it on to the limit once started."},
 	{"pw2_wear", "PW2 Wear Cost", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05,
 		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
 	{"mining_value", "Mining Value", unitNZDPerKWh, "mdi:bitcoin", 0, 1, 0.01, 0.09,
@@ -115,6 +115,7 @@ var retiredPlannerSettings = []string{
 	"storage_tomorrow", "storage_beyond", "mining_fraction", "mining_export_multiplier", "load_pessimism",
 	"storage_needed", "storage_surplus", // the horizon now runs far enough that the end value doesn't steer it
 	"pw2_high_penalty", // built in, and only while expecting power cuts with the grid up
+	"car_value",        // now car_value_empty: the value falls with the car's charge
 }
 
 func (s plannerSetting) id() string { return plannerSettingPrefix + s.key }
@@ -352,6 +353,8 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	p := planner.DefaultParams(hours)
 	p.B3CapacityWh = s.b3CapacityWh
 	p.B3FloorWh = 0.10 * s.b3CapacityWh
+	p.CarCapacityWh = s.settings["car_capacity"] * 1000
+	p.CarLimitWh = s.carLimit / 100 * p.CarCapacityWh
 	set := s.settings
 
 	start := now.Truncate(plannerSlot)
@@ -427,7 +430,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	return plannerProblem{
 		params: p,
 		weights: planner.Weights{
-			CarValue:        set["car_value"],
+			CarValue:        set["car_value_empty"],
 			CarStop:         set["car_stop"],
 			PWWear:          set["pw2_wear"],
 			Unserved:        plannerUnservedNZDkWh,
