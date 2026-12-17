@@ -263,7 +263,7 @@ func TestSolve_CarStopCostRidesThroughACloud(t *testing.T) {
 		}
 	})
 	s0 := State{B3Wh: p.B3FloorWh, PWWh: p.PWFloorWh, CarShortWh: 30000}
-	prev := Action{Mode: Fixed, Car: CarExcess} // the planner already had it on
+	prev := Action{Mode: Fixed, Car: Car8A} // the planner already had it on
 	w := testWeights()
 	w.CarStop = 0
 	assert.Positive(t, carStops(Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev).Steps))
@@ -281,20 +281,6 @@ func TestSolve_ACarThatStartedByItselfGetsAFreeStop(t *testing.T) {
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
 	assert.Equal(t, CarOff, plan.Steps[0].Action.Car)
 	assert.Zero(t, plan.Chosen.CarStop)
-}
-
-// Excess only runs the car where the slot's surplus covers its minimum.
-func TestSolve_ExcessOnlyWhereTheSurplusRunsTheCar(t *testing.T) {
-	p := DefaultParams(tenMin)
-	h := horizon(12, func(i int, x *PlanSlot) {
-		x.Solar2W, x.BaseLoadW, x.CarPluggedIn = float64(i)*400, 500, true
-	})
-	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh, CarShortWh: 30000}
-	for _, st := range Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, nil).Steps {
-		if st.Action.Car == CarExcess {
-			assert.LessOrEqual(t, st.Flows.CarDrawW, 1.0, st.Start)
-		}
-	}
 }
 
 // changes counts the steps where what B3 is told to do changes to a Fixed level.

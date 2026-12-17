@@ -25,15 +25,15 @@ const (
 	TopicPlannerState      = "powerctl/planner/state"
 	TopicPlannerAttributes = "powerctl/planner/attributes"
 
-	topicCarChargeLimit   = "homeassistant/number/plb942_charge_limit/state"
-	topicCarPluggedIn     = "homeassistant/binary_sensor/plb942_charger/state"
-	topicCarChargerPower  = "homeassistant/sensor/plb942_charger_power/state" // kW, converted
+	topicCarChargeLimit   = "homeassistant/number/plb942_fleet_charge_limit/state"
+	topicCarPluggedIn     = "homeassistant/binary_sensor/plb942_fleet_charge_cable/state"
+	topicCarChargerPower  = "homeassistant/sensor/plb942_charger_power/state" // kW, converted; Tesla Fleet's is whole kW
 	topicMinerLoad        = "homeassistant/sensor/miner1_cur_load/state"
 	topicSolcastTomorrow  = "homeassistant/sensor/solcast_pv_forecast_forecast_tomorrow/detailedForecast"
 	topicSolcastDay3      = "homeassistant/sensor/solcast_pv_forecast_forecast_day_3/detailedForecast"
 	topicBattery3SOC      = "homeassistant/sensor/battery_3_state_of_charge/state"
 	topicGridStatus       = "homeassistant/binary_sensor/home_sweet_home_grid_status_2/state"
-	topicCarBatterySOC    = "homeassistant/sensor/plb942_battery/state"
+	topicCarBatterySOC    = "homeassistant/sensor/plb942_fleet_battery_level/state"
 	plannerSettingPrefix  = "powerctl_planner_"
 	plannerUnservedNZDkWh = 10.0   // keeping the lights on beats everything
 	plannerFallbackLoadW  = 1000.0 // before the profile has any history for a slot

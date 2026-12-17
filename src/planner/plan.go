@@ -310,9 +310,6 @@ func (s *solver) scan(t int, st State, r running, visit func(bd Breakdown, score
 	}
 	cars := []CarMode{CarOff}
 	if x.CarPluggedIn && st.CarShortWh > 0 {
-		if x.Solar1W+x.Solar2W+x.B2W >= s.p.CarMinW { // night: nothing to be in excess
-			cars = append(cars, CarExcess)
-		}
 		cars = append(cars, Car8A, Car16A)
 	}
 	forces := []bool{false}
@@ -325,9 +322,6 @@ func (s *solver) scan(t int, st State, r running, visit func(bd Breakdown, score
 
 	consider := func(a Action) Flows {
 		bd, f := s.evaluate(t, x, st, r, a)
-		if f.CarDrawW > 1 {
-			return f // Excess only where the surplus runs the car
-		}
 		score := bd.Total()
 		if a.Miner != MinerOff && x.MinerDecision && !x.GridDown {
 			score += s.w.MinerHurdle // a marginal call means off
@@ -477,7 +471,7 @@ func (s *solver) next(t int, st State, r running, prev Action) Action {
 	if b := best.Action; b.Mode == Fixed && (b.Mode != prev.Mode || b.SetW != prev.SetW || b.AbsorbW != prev.AbsorbW) {
 		keep := b
 		keep.Mode, keep.SetW, keep.AbsorbW = prev.Mode, prev.SetW, prev.AbsorbW
-		if held, f := s.evaluate(t, s.h[t], st, r, keep); f.CarDrawW <= 1 && held.Total() <= best.Total()+s.w.HoldMargin {
+		if held, _ := s.evaluate(t, s.h[t], st, r, keep); held.Total() <= best.Total()+s.w.HoldMargin {
 			return keep
 		}
 	}
@@ -588,10 +582,6 @@ func (s *solver) allowed(t int, st State, r running, a Action) bool {
 		a.Car != CarOff && (!x.CarPluggedIn || st.CarShortWh <= 0),
 		a.Mode == Exact:
 		return false
-	}
-	if a.Car == CarExcess {
-		_, f := Step(s.p, st, a, x.Slot)
-		return f.CarDrawW <= 1
 	}
 	return true
 }

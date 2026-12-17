@@ -171,7 +171,7 @@ func TestBuildPlannerProblem_OutageAssumedWhileGridDown(t *testing.T) {
 
 func TestActionLabel(t *testing.T) {
 	assert.Equal(t, "Idle", actionLabel(planner.Action{Mode: planner.Fixed}))
-	assert.Equal(t, "Charge 2000W +car excess", actionLabel(planner.Action{Mode: planner.Fixed, SetW: 2000, Car: planner.CarExcess}))
+	assert.Equal(t, "Charge 2000W +car 8A", actionLabel(planner.Action{Mode: planner.Fixed, SetW: 2000, Car: planner.Car8A}))
 	assert.Equal(t, "Discharge 1500W miner Eco",
 		actionLabel(planner.Action{Mode: planner.Fixed, SetW: -1500, Miner: planner.MinerEco}))
 	assert.Equal(t, "Match / charge 3500W", actionLabel(planner.Action{Mode: planner.Match, AbsorbW: 3500}))

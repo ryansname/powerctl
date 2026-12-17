@@ -33,23 +33,18 @@ func (m Mode) String() string {
 // capped to the live surplus, so it only says how much of it B3 may take.
 var Levels = []float64{500, 1000, 1500, 2000, 2500, 3000, 3500}
 
-// CarMode is how the car charges for a slot. The charger steps in amps, 6A to
-// 16A at a nominal 240V.
+// CarMode is how the car charges for a slot, at a nominal 240V. Fixed rates
+// only: following the surplus would mean a command to the car every minute.
 type CarMode int
 
 const (
 	CarOff CarMode = iota
-	// CarExcess takes the surplus the Multiplus leaves (after whatever B3 is told
-	// to charge), within the charger's range. Below its minimum it still draws
-	// the minimum, from PW2 or the grid; the planner only offers it where the
-	// slot's surplus covers that.
-	CarExcess
 	Car8A
 	Car16A
 )
 
 func (c CarMode) String() string {
-	return [...]string{"off", "excess", "8A", "16A"}[c]
+	return [...]string{"off", "8A", "16A"}[c]
 }
 
 // Miner is the miner work mode. Its draw is constant per mode.
@@ -95,14 +90,13 @@ type Params struct {
 	ExportLimitW float64 // whole site, at the grid meter
 
 	// Car charger rates; the voltage swings, so these are nominal figures.
-	CarMinW float64    // 6A, the least the charger draws while on
-	CarLowW float64    // 8A
-	CarMaxW float64    // 16A
+	CarLowW float64 // 8A
+	CarMaxW float64 // 16A
 	// The car holds CarCapacityWh when full and CarLimitWh at its charge limit,
 	// where CarShortWh reaches 0. They set where it is on Weights.CarValue's line.
 	CarCapacityWh float64
 	CarLimitWh    float64
-	MinerW  [3]float64 // indexed by Miner
+	MinerW        [3]float64 // indexed by Miner
 }
 
 // DefaultParams returns the site as configured today. Efficiencies and standby
@@ -136,13 +130,12 @@ func DefaultParams(slotHours float64) Params {
 		// and it starts anywhere from ~3kW to ~5kW export depending on the grid.
 		// ~5kW is where export tops out (p99 5.19kW over 60 days), so it's optimistic
 		// on high-voltage days.
-		ExportLimitW: 5000,
-		CarMinW:      6 * 240,
-		CarLowW:      8 * 240,
-		CarMaxW:      16 * 240,
+		ExportLimitW:  5000,
+		CarLowW:       8 * 240,
+		CarMaxW:       16 * 240,
 		CarCapacityWh: 75000,
 		CarLimitWh:    75000,
-		MinerW:       [3]float64{0, 850, 1350},
+		MinerW:        [3]float64{0, 850, 1350},
 	}
 }
 
@@ -205,7 +198,6 @@ type Flows struct {
 	StandbyWh     float64 // B3 (DC) and PW2 standby, and the unmetered site loss
 	CableLossWh   float64
 	CarWh         float64
-	CarDrawW      float64 // CarExcess: car power the surplus didn't cover
 	MinerWh       float64
 	PWChargeWh    float64 // AC
 	PWDischargeWh float64 // AC
@@ -325,11 +317,6 @@ func Step(p Params, s State, a Action, x Slot) (State, Flows) {
 		}
 	}
 	net := load - x.Solar2W - cable // + shortfall, − surplus
-	if charging && a.Car == CarExcess {
-		car = min(s.CarShortWh/h, max(p.CarMinW, min(p.CarMaxW, -net)))
-		f.CarDrawW = max(0, car+net)
-		net += car
-	}
 	pw := s.PWWh
 	// Forced only while above the peak's floor; there the vote drops and PW2 is
 	// back to self-consumption.

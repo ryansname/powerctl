@@ -12,7 +12,6 @@ import (
 
 // Window constants for GetPercentile
 const (
-	Window1Min  = time.Minute
 	Window5Min  = 5 * time.Minute
 	Window15Min = 15 * time.Minute
 )
@@ -71,9 +70,6 @@ type PercentileSpec struct {
 // Topics not in this map will only have their Current value tracked (no percentile calculations).
 // This dramatically reduces computation by only calculating what's actually used.
 var requiredPercentiles = map[string][]PercentileSpec{
-	// Grid meter - P50 over 1 min is the surplus carControl's Excess follows
-	topicSitePower: {{50, Window1Min}},
-
 	// Solar 1 power - P50 used by power_excess_calculator; P90 used by baseline_inverter_control
 	TopicSolar1Power: {
 		{50, 5 * time.Minute},

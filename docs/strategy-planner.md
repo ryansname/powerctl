@@ -67,11 +67,9 @@ fixed charge keeps going or B3 covers the dip.
 
 Plus the car and `Miner` (Off 0W / Eco ~850W / Standard ~1350W).
 
-The car is off, Excess, 8A or 16A (6–16A at a nominal 240V). Excess takes the
-surplus the Multiplus leaves, so the planner gives the car more by planning less
-B3 charge. It's only offered where the slot's surplus covers the charger's 6A
-minimum (in a slot average; the fast layer is to ride out live dips below it for
-up to 20 min). Changing between on modes is free. Stopping while plugged in and
+The car is off, 8A or 16A (at a nominal 240V). Fixed rates only: following the
+surplus (an Excess mode, dropped) meant a command to the car every minute, and
+each one goes through Tesla's metered Fleet API. Changing between on modes is free. Stopping while plugged in and
 short costs Car Stop Cost; stopping when full is free, and so is the first stop
 of a car that started by itself (the previous plan didn't have it on). Whether
 the car is charging is part of the state, so the stop is priced exactly and the
@@ -174,8 +172,7 @@ Rules per slot:
 4. PW2 passive: covers a positive gap down to 10%; absorbs a negative gap up
    to full (rate-limited ~5kW); remainder is import/export, export capped at
    5.5kW, excess curtailed (miner absorbs curtailment up to its draw).
-5. Car draws 8A or 16A (nominal 1920/3840W — the voltage swings), or for
-   Excess the surplus left after the Multiplus, clamped to 6–16A, when plugged in.
+5. Car draws 8A or 16A (nominal 1920/3840W — the voltage swings) when plugged in.
 6. Grid down (per slot): no import — a shortfall PW2 can't cover is
    *unserved* (the house goes dark); no export — surplus is curtailed.
 
@@ -208,7 +205,7 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
   interpolation of the value function between grid points. Both car states
   take the same actions and differ only by the stop, so one scan prices both.
 - Actions: idle, Match, Half and 7 charge and 7 discharge levels, × car off /
-  Excess (daytime only) / 8A / 16A;
+  8A / 16A;
   the 3 miner modes are additionally offered only in the slots at the miner
   decision points.
 - Charge levels are pruned per slot without approximation: the simulation caps

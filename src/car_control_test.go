@@ -71,42 +71,6 @@ func TestCarControl_LeavesTheCarAloneUnlessItsOurs(t *testing.T) {
 	assert.Empty(t, cmds, "stale plan")
 }
 
-func TestCarControl_ExcessFollowsTheSurplus(t *testing.T) {
-	var c carControl
-	in := carHome()
-	in.sitePowerW = -2500 // exporting 2.5kW: 10A
-	cmds, _ := c.step(carT0, carPlan(planner.CarExcess), in)
-	assert.Equal(t, []string{"number.set_value 10", "switch.turn_on"}, services(cmds))
-
-	in.switchOn, in.amps = true, 10
-	in.sitePowerW = -300 // 1A more available: not worth a command
-	at := carT0.Add(time.Minute)
-	cmds, _ = c.step(at, carPlan(planner.CarExcess), in)
-	assert.Empty(t, cmds)
-	in.sitePowerW = 200 // importing: down at once
-	cmds, _ = c.step(at, carPlan(planner.CarExcess), in)
-	assert.Equal(t, []string{"number.set_value 9"}, services(cmds))
-}
-
-func TestCarControl_ExcessRidesACloudThenStops(t *testing.T) {
-	var c carControl
-	in := carHome()
-	in.switchOn, in.amps = true, 6
-	in.sitePowerW = 1000 // a cloud: only 1.8kW−1kW for the car
-	cmds, _ := c.step(carT0, carPlan(planner.CarExcess), in)
-	assert.Empty(t, cmds, "holds the minimum")
-	replanned := newPlannerAction(planner.Action{Car: planner.CarExcess}, carT0.Add(15*time.Minute))
-	cmds, _ = c.step(carT0.Add(19*time.Minute), replanned, in)
-	assert.Empty(t, cmds)
-	cmds, _ = c.step(carT0.Add(20*time.Minute), replanned, in)
-	assert.Equal(t, []string{"switch.turn_off"}, services(cmds))
-
-	var d carControl
-	in.switchOn = false
-	cmds, _ = d.step(carT0, carPlan(planner.CarExcess), in)
-	assert.Equal(t, []string{"number.set_value 16"}, services(cmds), "too little to start: stays off, at rest")
-}
-
 func TestCarControl_WakesThenBacksOffWhenCommandsDontTake(t *testing.T) {
 	var c carControl
 	in := carHome()
