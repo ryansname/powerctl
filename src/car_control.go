@@ -19,6 +19,7 @@ const (
 
 	entityCarChargerSwitch = "switch.plb942_charger"
 	entityCarChargingAmps  = "number.plb942_charging_amps"
+	entityCarWakeUp        = "button.plb942_wake_up"
 
 	carVolts   = 240.0
 	carMinAmps = 6.0
@@ -32,6 +33,10 @@ const (
 	// carCommandGap spaces commands to the car: its state comes back by
 	// polling (~1 min), so sooner would act on what it hasn't reported yet.
 	carCommandGap = time.Minute
+	// carMaxGap caps the back-off: the same commands again mean the last ones
+	// didn't take (the car unreachable, or the API refusing), so the gap
+	// doubles each repeat up to this.
+	carMaxGap = 16 * time.Minute
 )
 
 // CarControlTopics are the topics carControl reads.
@@ -77,6 +82,9 @@ func (c carCommand) String() string {
 // carControl drives the car to the planner's slot-0 car mode.
 type carControl struct {
 	lastCommand time.Time
+	lastSent    string        // the commands last sent, to spot a repeat
+	gap         time.Duration // until the next command; doubles on a repeat
+	woke        bool          // a wake-up has been sent for these commands
 	shortSince  time.Time // Excess: when the surplus first fell below the minimum
 }
 
@@ -132,9 +140,7 @@ func (c *carControl) step(now time.Time, plan plannerAction, in carInput) ([]car
 		return nil, "no fresh plan"
 	}
 	target := c.targetAmps(now, a.Car, in)
-	if now.Sub(c.lastCommand) < carCommandGap {
-		return nil, "waiting for the car"
-	}
+	why := "plan " + a.Car.String()
 
 	var cmds []carCommand
 	setAmps := func(amps float64) {
@@ -156,8 +162,24 @@ func (c *carControl) step(now time.Time, plan plannerAction, in carInput) ([]car
 			cmds = append(cmds, carCommand{"switch", "turn_on", entityCarChargerSwitch, nil})
 		}
 	}
-	if len(cmds) > 0 {
-		c.lastCommand = now
+	switch {
+	case len(cmds) == 0:
+		c.lastSent, c.woke, c.gap = "", false, carCommandGap // the car caught up
+	case now.Sub(c.lastCommand) < max(carCommandGap, c.gap):
+		return nil, why
+	default:
+		sent := fmt.Sprint(cmds)
+		switch {
+		case sent != c.lastSent:
+			c.gap, c.woke = carCommandGap, false
+		case !c.woke:
+			// They didn't take: the car may be asleep (its asleep sensor can't
+			// be trusted). Wake it alone, and send them again once it's up.
+			cmds, c.woke = []carCommand{{"button", "press", entityCarWakeUp, nil}}, true
+		default:
+			c.gap = min(carMaxGap, 2*max(carCommandGap, c.gap))
+		}
+		c.lastCommand, c.lastSent = now, sent
 	}
-	return cmds, "plan " + a.Car.String()
+	return cmds, why
 }

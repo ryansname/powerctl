@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -104,4 +105,34 @@ func TestCarControl_ExcessRidesACloudThenStops(t *testing.T) {
 	in.switchOn = false
 	cmds, _ = d.step(carT0, carPlan(planner.CarExcess), in)
 	assert.Equal(t, []string{"number.set_value 16"}, services(cmds), "too little to start: stays off, at rest")
+}
+
+func TestCarControl_WakesThenBacksOffWhenCommandsDontTake(t *testing.T) {
+	var c carControl
+	in := carHome()
+	at := carT0
+	var sent []string
+	for range 6 * 60 { // the car never responds
+		plan := newPlannerAction(planner.Action{Car: planner.Car16A}, at)
+		if cmds, _ := c.step(at, plan, in); len(cmds) > 0 {
+			sent = append(sent, fmt.Sprintf("%v %v", at.Sub(carT0), services(cmds)))
+		}
+		at = at.Add(time.Minute)
+	}
+	assert.Equal(t, []string{
+		"0s [switch.turn_on]",
+		"1m0s [button.press]", // no response: wake it
+		"2m0s [switch.turn_on]",
+		"4m0s [switch.turn_on]", // then back off, doubling
+		"8m0s [switch.turn_on]",
+		"16m0s [switch.turn_on]",
+		"32m0s [switch.turn_on]",
+		"48m0s [switch.turn_on]",
+	}, sent[:8])
+
+	in.switchOn = true // it finally took
+	cmds, _ := c.step(at, newPlannerAction(planner.Action{Car: planner.Car16A}, at), in)
+	assert.Empty(t, cmds)
+	cmds, _ = c.step(at, newPlannerAction(planner.Action{Car: planner.CarOff}, at), in)
+	assert.Equal(t, []string{"switch.turn_off"}, services(cmds), "caught up: back to a minute")
 }
