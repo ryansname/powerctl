@@ -57,6 +57,7 @@ var durableTopics = append([]durableEntry{
 	{Key: "pw2_discharge_mode", StateTopic: TopicPW2DischargeMode, Kind: kindString, Fallback: PW2DischargeModeAuto},
 	{Key: "car_charging_b3_cutoff", StateTopic: TopicCarChargingBattery3CutoffState, Kind: kindFloat, Fallback: "20"},
 	{Key: "planner_active", StateTopic: TopicPlannerActiveState, Kind: kindBool, Fallback: payloadOff},
+	{Key: "car_control", StateTopic: TopicCarControlState, Kind: kindBool, Fallback: payloadOn},
 }, plannerDurableEntries()...)
 
 // durableStateTopics is the set of control state topics powerctl owns. The

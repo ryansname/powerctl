@@ -41,6 +41,7 @@ func TestLoadStateSeeds_MissingFileUsesFallbacks(t *testing.T) {
 	assert.Equal(t, PW2DischargeModeAuto, byTopic[TopicPW2DischargeMode])
 	assert.Equal(t, "20", byTopic[TopicCarChargingBattery3CutoffState])
 	assert.Equal(t, payloadOff, byTopic[TopicPlannerActiveState], "the planner starts in shadow")
+	assert.Equal(t, payloadOn, byTopic[TopicCarControlState], "the car follows the planner once it's active")
 }
 
 func TestSnapshotWriteLoadRoundTrip(t *testing.T) {
@@ -57,6 +58,7 @@ func TestSnapshotWriteLoadRoundTrip(t *testing.T) {
 			TopicDynamicAutoState:                false,
 			TopicCarChargingEnabledState:         true,
 			TopicPlannerActiveState:              true,
+			TopicCarControlState:                 false,
 		},
 		floats,
 		map[string]string{TopicPW2DischargeMode: PW2DischargeModeForceOff},

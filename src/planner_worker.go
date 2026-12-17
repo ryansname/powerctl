@@ -182,6 +182,7 @@ func PlannerTopics() []string {
 		topicHouseLoadPower2, TopicSolcastDetailedForecast, TopicBattery2Energy,
 		PowerwallSOCTopic, TopicMinerWorkmode, TopicExpectingPowerCutsState, TopicPlannerActiveState,
 	}
+	topics = append(topics, CarControlTopics()...)
 	for _, s := range plannerSettings {
 		topics = append(topics, s.stateTopic(), s.commandTopic())
 	}
@@ -297,7 +298,7 @@ func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerS
 		b2Wh:          d.GetFloat(TopicBattery2Energy).Current,
 		carSOC:        d.GetFloat(topicCarBatterySOC).Current,
 		carLimit:      d.GetFloat(topicCarChargeLimit).Current,
-		carPluggedIn:  d.GetBoolean(topicCarPluggedIn),
+		carPluggedIn:  d.GetBoolean(topicCarPluggedIn) && d.GetString(topicCarLocation) == "home",
 		gridUp:        d.GetBoolean(topicGridStatus),
 		expectingCuts: d.GetBoolean(TopicExpectingPowerCutsState),
 		miner:         minerFromWorkmode(d.GetString(TopicMinerWorkmode)),
@@ -560,6 +561,8 @@ func plannerWorker(
 	running := false
 	var lastAction *planner.Action // the previous plan's first-slot choice, held when marginal
 	var lastPlanned plannerAction
+	var car carControl
+	var carWhy string
 	var lastSteps []planner.PlanStep
 	var forced peakForce
 	var sentVote, sentReason = DischargeVote(-1), ""
@@ -624,6 +627,15 @@ func plannerWorker(
 				case <-ctx.Done():
 					return
 				}
+			}
+			cmds, why := car.step(now, lastPlanned, extractCarInput(data))
+			if why != carWhy {
+				log.Printf("Car control: %s\n", why)
+				carWhy = why
+			}
+			for _, c := range cmds {
+				log.Printf("Car control: %s\n", c)
+				sender.CallService(c.domain, c.service, c.entity, c.data)
 			}
 			maybePlan(now)
 

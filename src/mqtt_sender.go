@@ -602,6 +602,12 @@ func (s *MQTTSender) CreateDynamicAutoSwitch() error {
 // CreatePlannerActiveSwitch creates the powerctl_planner_active switch: on, a
 // fresh plan drives the Multiplus; off, or with a stale plan, the rule-based
 // strategy does. The safeties bind either way.
+// CreateCarControlSwitch creates the powerctl_car_control switch: on, the
+// active planner starts and stops the car's charging and sets its amps.
+func (s *MQTTSender) CreateCarControlSwitch() error {
+	return s.createSwitch("powerctl_car_control", "Car Control", "mdi:car-cog", TopicCarControlState)
+}
+
 func (s *MQTTSender) CreatePlannerActiveSwitch() error {
 	return s.createSwitch("powerctl_planner_active", "Planner Active", "mdi:strategy", TopicPlannerActiveState)
 }
