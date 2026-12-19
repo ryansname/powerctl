@@ -392,6 +392,26 @@ func TestSolve_ForcingHoldsToTheEndOfThePeak(t *testing.T) {
 
 // A kWh into the car is worth less the fuller it is: at night power a car at
 // 20% (worth $0.48/kWh) charges, one at 80% ($0.12/kWh) waits.
+func TestSolve_CarTakesSolarOverExportWhenNearlyFull(t *testing.T) {
+	p := DefaultParams(tenMin)
+	w := testWeights()
+	w.CarValue, w.CarStop, w.StorageValue = 0.60, 0, 0.10
+	sunny := horizon(12, func(_ int, x *PlanSlot) { x.Solar2W, x.BaseLoadW, x.CarPluggedIn = 5000, 500, true })
+	night := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW, x.ImportPrice, x.CarPluggedIn = 500, 0.22, true })
+	carWh := func(h []PlanSlot, w Weights) float64 {
+		s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh, CarShortWh: 0.05 * p.CarCapacityWh}
+		wh := 0.0
+		for _, st := range Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps {
+			wh += st.Flows.CarWh
+		}
+		return wh
+	}
+	assert.Zero(t, carWh(sunny, w), "at 95% the line is under the export price")
+	w.CarSolar = 0.15
+	assert.InDelta(t, 0.05*p.CarCapacityWh, carWh(sunny, w), 1, "solar fills it")
+	assert.Zero(t, carWh(night, w), "the bonus isn't paid on the grid or the batteries")
+}
+
 func TestSolve_CarValueFallsWithItsCharge(t *testing.T) {
 	p := DefaultParams(tenMin)
 	w := testWeights()
