@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func testWeights() Weights {
@@ -154,14 +155,18 @@ func TestSolve_ExplainsAgainstIdle(t *testing.T) {
 
 func TestSolve_HoldsThePreviousChoiceWhenMarginal(t *testing.T) {
 	p := DefaultParams(tenMin)
-	h := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW = 1000 })
-	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWFloorWh}
+	// Exporting from B3 at a fixed level.
+	h := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW, x.ImportPrice, x.ExportPrice = 600, 0.40, 0.20 })
+	s0 := State{B3Wh: p.B3CapacityWh * 0.6, PWWh: p.PWCapacityWh * 0.9}
 	w := testWeights()
 	fresh := Solve(p, w, DefaultGrid, h, s0, MinerOff, nil)
+	require.Equal(t, Fixed, fresh.Chosen.Action.Mode)
+	require.NotZero(t, fresh.Chosen.Action.SetW)
 
 	// Prefer idling; within the margin it is kept, otherwise replaced.
-	prev := fresh.Idle.Action
-	diff := fresh.Idle.Total() - fresh.Chosen.Total()
+	prev := Action{Mode: Fixed}
+	w.HoldMargin = 100
+	diff := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev).Chosen.Total() - fresh.Chosen.Total()
 
 	w.HoldMargin = diff + 0.01
 	held := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
@@ -173,6 +178,18 @@ func TestSolve_HoldsThePreviousChoiceWhenMarginal(t *testing.T) {
 	replaced := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
 	assert.False(t, replaced.Held)
 	assert.Equal(t, fresh.Chosen.Action, replaced.Steps[0].Action)
+}
+
+func TestSolve_MovingToMatchIsNeverHeld(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW = 1000 })
+	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWFloorWh}
+	w := testWeights()
+	w.HoldMargin = 100
+	prev := Action{Mode: Fixed, SetW: 1500}
+	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
+	assert.False(t, plan.Held)
+	assert.Contains(t, []Mode{Half, Match}, plan.Steps[0].Action.Mode)
 }
 
 func TestSolve_CatchesCloudBreaksWhenStorageIsShort(t *testing.T) {

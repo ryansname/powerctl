@@ -468,10 +468,8 @@ func (s *solver) roll(t0 int, st State, r running, a Action) []PlanStep {
 // next chooses slot t's action, given that last slot took prev.
 func (s *solver) next(t int, st State, r running, prev Action) Action {
 	best, _ := s.best(t, st, r)
-	if best.Action.Mode == Fixed {
-		if held, ok := s.hold(t, st, r, best, prev); ok {
-			return held.Action
-		}
+	if held, ok := s.hold(t, st, r, best, prev); ok {
+		return held.Action
 	}
 	return s.counterpart(t, st, r, best.Action)
 }
@@ -479,10 +477,11 @@ func (s *solver) next(t int, st State, r running, prev Action) Action {
 // hold is best with what B3 was doing in prev kept, and whether that's within
 // HoldMargin of it. Only B3 is held: the car, miner and PW2 follow best, each
 // steadied by its own costs, so a marginal B3 doesn't put off starting the car.
+// Moving to Half or Match is never held: they follow the load anyway.
 func (s *solver) hold(t int, st State, r running, best Breakdown, prev Action) (Breakdown, bool) {
 	keep := best.Action
 	keep.Mode, keep.SetW, keep.AbsorbW = prev.Mode, prev.SetW, prev.AbsorbW
-	if keep == best.Action || !s.allowed(t, st, r, keep) {
+	if best.Action.Mode != Fixed || keep == best.Action || !s.allowed(t, st, r, keep) {
 		return best, false
 	}
 	held, _ := s.evaluate(t, s.h[t], st, r, keep)
