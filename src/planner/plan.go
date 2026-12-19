@@ -14,9 +14,9 @@ type Weights struct {
 	// CarValue is what a kWh into an empty car is worth, falling in a straight
 	// line to $0 at full: the first 10% matters far more than the last.
 	CarValue float64
-	// CarSolar is added per kWh of the car's charge that comes from solar (not
-	// the grid, PW2 or B3's store), so surplus goes into the car rather than
-	// being sold even when it's nearly full.
+	// CarSolar is added per kWh of the car's charge that comes from solar or
+	// B3 (not the grid or PW2), so surplus goes into the car rather than being
+	// sold even when it's nearly full.
 	CarSolar float64
 	// CarStop is charged for stopping the car while it's plugged in and still
 	// short, so it charges in runs rather than flickering. Stopping when it's
@@ -377,7 +377,7 @@ func (s *solver) evaluate(t int, x PlanSlot, st State, r running, a Action) (Bre
 // stepCost is the cost of taking a in one slot, changes from r included.
 func (s *solver) stepCost(x PlanSlot, st State, r running, a Action, f Flows) Breakdown {
 	b := s.slotCost(x, f)
-	b.Car = -s.carValue(st, f.CarWh) - s.w.CarSolar*s.carSolarWh(x.Slot, f)/1000
+	b.Car = -s.carValue(st, f.CarWh) - s.w.CarSolar*carSolarWh(f)/1000
 	b.Action = a
 	if a.Miner != r.miner && !x.GridDown {
 		b.Miner = s.w.MinerTransition * math.Abs(s.p.MinerW[a.Miner]-s.p.MinerW[r.miner]) / s.p.MinerW[MinerStandard]
@@ -389,12 +389,10 @@ func (s *solver) stepCost(x PlanSlot, st State, r running, a Action, f Flows) Br
 }
 
 // carSolarWh is how much of the car's charge in a slot came from solar: what
-// the grid, PW2 and B3 (beyond its own solar passing through) didn't cover,
-// counting them as feeding the car first.
-func (s *solver) carSolarWh(x Slot, f Flows) float64 {
-	h := x.hours(s.p)
-	b3Wh := max(0, -f.MP2W*h-x.Solar34W*s.p.Solar34Eff*h)
-	return max(0, f.CarWh-f.ImportWh-f.PWDischargeWh-b3Wh)
+// the grid and PW2 didn't cover, counting them as feeding the car first. B3
+// counts as solar: it only ever charges from it.
+func carSolarWh(f Flows) float64 {
+	return max(0, f.CarWh-f.ImportWh-f.PWDischargeWh)
 }
 
 // carValue is what wh more in the car is worth, from where st has it: CarValue

@@ -82,7 +82,7 @@ var plannerSettings = []plannerSetting{
 	{"car_value_empty", "Car Value When Empty", unitNZDPerKWh, "mdi:car-electric", 0, 2, 0.01, 0.60,
 		"What a kWh into an empty car is worth. It falls in a straight line to $0 at 100%, so at 50% it's half this: the car only buys from the grid when low (Car Solar Bonus adds to it for solar). Car Stop Cost pushes it on to the limit once started."},
 	{"car_value_solar", "Car Solar Bonus", unitNZDPerKWh, "mdi:solar-power", 0, 1, 0.01, 0.15,
-		"Added to Car Value for each kWh into the car from solar rather than the grid or the batteries. Above the export price, the car takes surplus instead of it being sold, all the way to 100%."},
+		"Added to Car Value for each kWh into the car from solar or B3 rather than the grid or PW2. Above the export price, the car takes surplus instead of it being sold, all the way to 100%."},
 	{"pw2_wear", "PW2 Wear Cost", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05,
 		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
 	{"mining_value", "Mining Value", unitNZDPerKWh, "mdi:bitcoin", 0, 1, 0.01, 0.09,

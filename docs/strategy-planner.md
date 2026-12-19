@@ -221,8 +221,8 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
 - Slot cost: `import×price − export×price − car_kWh×car_value×(1 − car_SOC)
   − car_solar_kWh×car_solar_bonus − miner_kWh×mining_value + PW2_kWh×wear
   + miner_transition_cost + car_stop_cost`. car_solar_kWh is the car's charge
-  less the grid import, PW2 discharge and B3 discharge (beyond B3's own solar)
-  that slot, counting those as feeding the car first. So the car takes
+  less the grid import and PW2 discharge that slot, counting those as feeding
+  the car first (B3 counts as solar: it only charges from it). So the car takes
   curtailed power at any value, takes surplus over selling it with the bonus,
   and buys from the grid only when the line alone (low SOC) beats the price.
   Floors are infeasible; unserved load costs far more than anything else. The
@@ -281,7 +281,7 @@ Each number carries this description as a `description` attribute.
 | Setting | Unit | Meaning |
 |---|---|---|
 | Car Value When Empty | $/kWh | Worth of a kWh into an empty car, falling linearly to $0 at 100% (taken at the slot's mid-charge); only charged up to the limit |
-| Car Solar Bonus | $/kWh | Added to the car's value for its charge from solar, not the grid or the batteries; above the export price, surplus fills the car to 100% |
+| Car Solar Bonus | $/kWh | Added to the car's value for its charge from solar or B3, not the grid or PW2; above the export price, surplus fills the car to 100% |
 | PW2 Wear Cost | $/kWh | Per kWh in or out of PW2; makes B3 go first |
 | Mining Value | $/kWh | What a kWh into the miner earns; follows BTC/NZD |
 | Miner Change Cost | $ | Per miner mode change, pro rata by watts |

@@ -398,18 +398,21 @@ func TestSolve_CarTakesSolarOverExportWhenNearlyFull(t *testing.T) {
 	w.CarValue, w.CarStop, w.StorageValue = 0.60, 0, 0.10
 	sunny := horizon(12, func(_ int, x *PlanSlot) { x.Solar2W, x.BaseLoadW, x.CarPluggedIn = 5000, 500, true })
 	night := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW, x.ImportPrice, x.CarPluggedIn = 500, 0.22, true })
-	carWh := func(h []PlanSlot, w Weights) float64 {
-		s0 := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh, CarShortWh: 0.05 * p.CarCapacityWh}
+	full := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh, CarShortWh: 0.05 * p.CarCapacityWh}
+	carWh := func(h []PlanSlot, w Weights, s0 State) float64 {
 		wh := 0.0
 		for _, st := range Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps {
 			wh += st.Flows.CarWh
 		}
 		return wh
 	}
-	assert.Zero(t, carWh(sunny, w), "at 95% the line is under the export price")
+	assert.Zero(t, carWh(sunny, w, full), "at 95% the line is under the export price")
 	w.CarSolar = 0.15
-	assert.InDelta(t, 0.05*p.CarCapacityWh, carWh(sunny, w), 1, "solar fills it")
-	assert.Zero(t, carWh(night, w), "the bonus isn't paid on the grid or the batteries")
+	assert.InDelta(t, 0.05*p.CarCapacityWh, carWh(sunny, w, full), 1, "solar fills it")
+	assert.Positive(t, carWh(night, w, full), "B3 is solar too")
+	b3Empty := full
+	b3Empty.B3Wh = p.B3FloorWh
+	assert.Zero(t, carWh(night, w, b3Empty), "the bonus isn't paid on the grid or PW2")
 }
 
 func TestSolve_CarValueFallsWithItsCharge(t *testing.T) {
