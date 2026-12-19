@@ -430,8 +430,8 @@ func (s *solver) lookup(t int, st State, r running) float64 {
 func (s *solver) rollForward(st State, r running, prev *Action) Plan {
 	var plan Plan
 	first, _ := s.best(0, st, r)
-	if prev != nil && *prev != first.Action && s.allowed(0, st, r, *prev) {
-		if held, _ := s.evaluate(0, s.h[0], st, r, *prev); held.Total() <= first.Total()+s.w.HoldMargin {
+	if prev != nil {
+		if held, ok := s.hold(0, st, r, first, *prev); ok {
 			plan.Better, first = first, held
 			plan.Held = true
 		}
@@ -468,14 +468,25 @@ func (s *solver) roll(t0 int, st State, r running, a Action) []PlanStep {
 // next chooses slot t's action, given that last slot took prev.
 func (s *solver) next(t int, st State, r running, prev Action) Action {
 	best, _ := s.best(t, st, r)
-	if b := best.Action; b.Mode == Fixed && (b.Mode != prev.Mode || b.SetW != prev.SetW || b.AbsorbW != prev.AbsorbW) {
-		keep := b
-		keep.Mode, keep.SetW, keep.AbsorbW = prev.Mode, prev.SetW, prev.AbsorbW
-		if held, _ := s.evaluate(t, s.h[t], st, r, keep); held.Total() <= best.Total()+s.w.HoldMargin {
-			return keep
+	if best.Action.Mode == Fixed {
+		if held, ok := s.hold(t, st, r, best, prev); ok {
+			return held.Action
 		}
 	}
 	return s.counterpart(t, st, r, best.Action)
+}
+
+// hold is best with what B3 was doing in prev kept, and whether that's within
+// HoldMargin of it. Only B3 is held: the car, miner and PW2 follow best, each
+// steadied by its own costs, so a marginal B3 doesn't put off starting the car.
+func (s *solver) hold(t int, st State, r running, best Breakdown, prev Action) (Breakdown, bool) {
+	keep := best.Action
+	keep.Mode, keep.SetW, keep.AbsorbW = prev.Mode, prev.SetW, prev.AbsorbW
+	if keep == best.Action || !s.allowed(t, st, r, keep) {
+		return best, false
+	}
+	held, _ := s.evaluate(t, s.h[t], st, r, keep)
+	return held, held.Total() <= best.Total()+s.w.HoldMargin
 }
 
 // counterpart settles the half of a choice that the slot's average can't: a

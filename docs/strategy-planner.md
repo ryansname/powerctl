@@ -92,7 +92,10 @@ state only in peak slots past a window's first.
 
 Changes to what B3 does are kept steady by the hold margin, in every slot of
 the forward roll: a slot carries on with the last one's level unless changing
-beats it by the margin. Moving to Half or Match is free. The value function
+beats it by the margin. Moving to Half or Match is free. Only B3's level is
+held: the car, miner and PW2 take the best choice alongside it (holding the
+whole action let a marginal B3 put off starting the car every replan, all
+night). The value function
 assumes later changes are free (the previous action isn't in the state; that
 would multiply it by ~17), so the hold is slightly too willing to change: it
 counts the switch it's making, not the switch back.

@@ -200,8 +200,21 @@ func TestSolve_NeverHoldsAChoiceThatIsNoLongerAllowed(t *testing.T) {
 	w.HoldMargin = 100
 	prev := Action{Mode: Fixed, Car: Car16A} // car unplugged now
 	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
-	assert.False(t, plan.Held)
 	assert.Equal(t, CarOff, plan.Steps[0].Action.Car)
+}
+
+func TestSolve_HoldingB3DoesntPutOffTheCar(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(6, func(_ int, x *PlanSlot) { x.Solar2W = 5000; x.BaseLoadW = 500; x.CarPluggedIn = true })
+	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh, CarShortWh: 10000}
+	w := testWeights()
+	w.HoldMargin = 100
+	prev := Action{Mode: Fixed, SetW: 1500} // charging B3, car not started
+	plan := Solve(p, w, DefaultGrid, h, s0, MinerOff, &prev)
+	a := plan.Steps[0].Action
+	assert.True(t, plan.Held)
+	assert.Equal(t, prev.SetW, a.SetW, "B3 held")
+	assert.NotEqual(t, CarOff, a.Car, "the car starts now, not next slot")
 }
 
 func TestSolve_SoaksSolar1IntoB3RatherThanThrottle(t *testing.T) {
