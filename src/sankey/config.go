@@ -145,7 +145,7 @@ func DefaultConfig() Config {
 					{Name: "sensor.hot_water_cylinder_power"},
 					{Name: "sensor.lounge_ac_measure_channel_1_power", Label: "Lounge A/C"},
 					{Name: "sensor.lounge_ac_measure_channel_2_power"},
-					{Name: "sensor.plb942_fleet_charging_power", Label: "Car"},
+					{Name: "sensor.plb942_fleet_charging_power", Label: "PLB942 Charger"},
 					{Name: "sensor.shelly_4_shed_switch_0_power"},
 					{Name: "sensor.shelly_4_shed_switch_1_power"},
 					{Name: "sensor.shelly_4_shed_switch_2_power"},
