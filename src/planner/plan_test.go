@@ -451,11 +451,11 @@ func TestCarAxis_FixedPointsFromTheCarUp(t *testing.T) {
 		}
 		return out
 	}
-	// 100% 95% 90% 55% 20% 0% as shortfalls of a 75 kWh car.
-	assert.Equal(t, []float64{0, 3.75, 7.5, 33.75, 60, 75}, kWh(carAxis(p, 70000)))
-	assert.Equal(t, []float64{0, 3.75, 7.5, 33.75}, kWh(carAxis(p, 30000)), "at 60%: from 55% up")
+	// The car, then 20% 43.3% 66.7% 90% 100% above it, as shortfalls of a 75 kWh car.
+	assert.Equal(t, []float64{0, 7.5, 25, 42.5, 60, 67.5}, kWh(carAxis(p, 67500)), "at 10%")
+	assert.Equal(t, []float64{0, 7.5, 25, 30}, kWh(carAxis(p, 30000)), "at 60%")
 	p.CarLimitWh = 0.8 * p.CarCapacityWh
-	assert.Equal(t, []float64{0, 18.75}, kWh(carAxis(p, 10000)), "limit 80%, at ~67%: 55% up to the limit")
+	assert.Equal(t, []float64{0, 10}, kWh(carAxis(p, 10000)), "limit 80%, at ~67%: just it and the limit")
 }
 
 func TestSolve_StoppingInTheSpareBandIsFree(t *testing.T) {

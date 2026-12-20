@@ -635,24 +635,18 @@ func axis(lo, hi, step float64) []float64 {
 	return pts
 }
 
-// carAxis is the car's grid as shortfalls, ascending: fixed SOC points at
-// empty, the band edges, the bands' middles and full, kept from the highest at
-// or below where the car is now (it only charges up) to its limit.
+// carAxis is the car's grid as shortfalls, ascending: where the car is now
+// (it only charges up), then fixed SOC points above it, A, a third and two
+// thirds of the way to B, B and full, up to its limit.
 func carAxis(p Params, shortWh float64) []float64 {
 	a, b := p.CarGridSOC, p.CarSolarSOC
-	var pts []float64
-	for _, soc := range []float64{1, (b + 1) / 2, b, (a + b) / 2, a, 0} {
-		pt := p.CarLimitWh - soc*p.CarCapacityWh
-		if pt <= 0 {
-			pts = []float64{0} // at or above the limit: the limit is the top
-			continue
-		}
-		pts = append(pts, pt)
-		if pt >= shortWh {
-			break
+	pts := []float64{0}
+	for _, soc := range []float64{b, a + (b-a)*2/3, a + (b-a)/3, a} {
+		if pt := p.CarLimitWh - soc*p.CarCapacityWh; pt > pts[len(pts)-1]+1 && pt < shortWh-1 {
+			pts = append(pts, pt)
 		}
 	}
-	return pts
+	return append(pts, shortWh)
 }
 
 // bracketCar is bracket for the car's unevenly spaced grid.

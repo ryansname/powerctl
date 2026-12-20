@@ -219,8 +219,8 @@ planner decisions, so it is an input, not a state dimension.
 Backward DP over 10-min slots from now to 06:00 three days on (54–78h,
 Solcast's today, tomorrow and day 3 plus day 3's night).
 
-- Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car SOC (up to 6: 0, A,
-  mid-way, B, mid-way, 100%, from the highest at or below the car to its limit) × car
+- Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car SOC (up to 6: where
+  the car is, then A, ⅓ and ⅔ of the way to B, B and 100% above it, to its limit) × car
   charging (2, only while it could charge) × miner mode (3); linear
   interpolation of the value function between grid points. Both car states
   take the same actions and differ only by the stop, so one scan prices both.
@@ -261,7 +261,7 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
   is acted on and the plan is redone every 10 min, so far slots only steer the
   near ones. Slot 0 and B3 at 6h matched the all-10-min solve in the tests;
   the published plan is expanded back to 10 min. The worst case (78h, car
-  plugged in throughout, a peak every day) takes ~7s on an M1 with the car nearly empty (6 car points; ~4.5s at 73%), ~26s at
+  plugged in throughout, a peak every day) takes ~7s on an M1 with the car nearly empty (6 car points; ~3s at 73%), ~26s at
   10 min throughout. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
