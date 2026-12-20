@@ -636,12 +636,14 @@ func axis(lo, hi, step float64) []float64 {
 }
 
 // carAxis is the car's grid as shortfalls, ascending: where the car is now
-// (it only charges up), then fixed SOC points above it, A, a third and two
-// thirds of the way to B, B and full, up to its limit.
+// (it only charges up), then fixed SOC points above it up to its limit: A,
+// quarters of the way to B, B, half way to full, and full. None below A:
+// there it's worth buying from the grid, so it charges whatever else is going
+// on, and the car's own point is enough.
 func carAxis(p Params, shortWh float64) []float64 {
 	a, b := p.CarGridSOC, p.CarSolarSOC
 	pts := []float64{0}
-	for _, soc := range []float64{b, a + (b-a)*2/3, a + (b-a)/3, a} {
+	for _, soc := range []float64{(b + 1) / 2, b, a + (b-a)*3/4, a + (b-a)/2, a + (b-a)/4, a} {
 		if pt := p.CarLimitWh - soc*p.CarCapacityWh; pt > pts[len(pts)-1]+1 && pt < shortWh-1 {
 			pts = append(pts, pt)
 		}
