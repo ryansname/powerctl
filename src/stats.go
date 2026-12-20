@@ -52,7 +52,6 @@ var kiloToBaseUnitTopics = map[string]bool{
 	// Power sensors (kW → W)
 	"homeassistant/sensor/home_sweet_home_battery_power_2/state": true,
 	topicHouseLoadPower2: true,
-	topicCarChargerPower: true,
 	topicSitePower:       true,
 	// Energy sensors (kWh → Wh)
 	TopicBattery1Energy: true,
@@ -354,6 +353,8 @@ var preSeededTopics = []SensorMessage{
 	{Topic: topicCarChargeLimit, Value: "0"},
 	{Topic: topicCarPluggedIn, Value: availabilityFlagOff},
 	{Topic: topicCarChargerPower, Value: "0"},
+	{Topic: topicCarCharging, Value: "disconnected"},
+	{Topic: topicCarBatterySOC, Value: "0"},
 	{Topic: topicMinerLoad, Value: "0"},
 	{Topic: topicSolcastTomorrow, Value: "[]"},
 	{Topic: topicSolcastDay3, Value: "[]"},

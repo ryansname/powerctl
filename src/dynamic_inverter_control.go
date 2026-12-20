@@ -1004,7 +1004,6 @@ func dynamicInverterControl(
 	var plan plannerAction // the planner's latest action; zero (stale) until one arrives
 	var prevCarChargingActive bool
 	var carChargingActiveSeen bool
-	var prevCarChargingEnabled bool
 
 	ticker := time.NewTicker(dynamicTick)
 	defer ticker.Stop()
@@ -1046,14 +1045,8 @@ func dynamicInverterControl(
 				}
 			}
 
-			// Press force-data-update on the car when charging is first enabled.
-			if input.CarChargingEnabled && !prevCarChargingEnabled {
-				sender.CallService("button", "press", "button.plb942_force_data_update", nil)
-			}
-
 			// Track edges (independent of toggle state).
 			prevCarChargingActive = input.CarChargingActive
-			prevCarChargingEnabled = input.CarChargingEnabled
 			carChargingActiveSeen = true
 
 			if input.DynamicAutoEnabled {

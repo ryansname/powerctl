@@ -27,7 +27,8 @@ const (
 
 	topicCarChargeLimit   = "homeassistant/number/plb942_fleet_charge_limit/state"
 	topicCarPluggedIn     = "homeassistant/binary_sensor/plb942_fleet_charge_cable/state"
-	topicCarChargerPower  = "homeassistant/sensor/plb942_charger_power/state" // kW, converted; Tesla Fleet's is whole kW
+	topicCarChargerPower  = "homeassistant/sensor/plb942_fleet_charging_power/state" // W: a template helper on the Fleet device, volts × amps (Fleet's own power is whole kW)
+	topicCarCharging      = "homeassistant/sensor/plb942_fleet_charging/state"     // "charging", "stopped", "complete", ...
 	topicMinerLoad        = "homeassistant/sensor/miner1_cur_load/state"
 	topicSolcastTomorrow  = "homeassistant/sensor/solcast_pv_forecast_forecast_tomorrow/detailedForecast"
 	topicSolcastDay3      = "homeassistant/sensor/solcast_pv_forecast_forecast_day_3/detailedForecast"

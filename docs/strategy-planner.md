@@ -161,7 +161,10 @@ car off, miner holds its current mode — roughly today's default behaviour.
 - **Findings (2026-12-12, HA history 14 Aug – 11 Dec):**
   - `home_sweet_home_load_power_2` includes the miner (`miner1_cur_load`,
     step ratio 1.06) and the car (`plb942_charger_power`, 0.93), so
-    base = load − miner − car. `car_charge_rate` is dead (always 0).
+    base = load − miner − car. `car_charge_rate` is dead (always 0). The old
+    integration stopped updating 2026-12-18; the car is now
+    `plb942_fleet_charging_power`, a template helper on the Fleet device
+    (charger volts × amps while charging; Fleet's own power is whole kW).
   - Base load averages 26.5 kWh/day. A 28-day median (weekday/weekend) misses
     day totals by 14% on average, overnight (17–07) 14%, evening (17–23) 18%,
     daytime 19%; "same as yesterday" is 17–26%.

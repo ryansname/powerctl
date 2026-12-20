@@ -218,7 +218,7 @@ func (c DynamicInputConfig) Topics() []string {
 func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInput {
 	dynamicAutoEnabled := data.GetBoolean(config.DynamicAutoTopic)
 	carChargingEnabled := data.GetBoolean(config.CarChargingEnabledTopic)
-	carChargingActive := data.GetBoolean(config.CarChargingActiveTopic)
+	carChargingActive := data.GetString(config.CarChargingActiveTopic) == "charging"
 
 	var forecast governor.ForecastPeriods
 	data.GetJSON(config.DetailedForecastTopic, &forecast)
