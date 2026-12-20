@@ -11,16 +11,16 @@ import (
 // Weights are the preferences the planner trades off, in dollars. They live in
 // HA so they can be tuned by watching the plan.
 type Weights struct {
-	// CarValue is what a kWh into an empty car is worth, falling in a straight
-	// line to $0 at full: the first 10% matters far more than the last.
-	CarValue float64
-	// CarSolar is added per kWh of the car's charge that comes from solar or
-	// B3 (not the grid or PW2), so surplus goes into the car rather than being
-	// sold even when it's nearly full.
-	CarSolar float64
-	// CarStop is charged for stopping the car while it's plugged in and still
-	// short, so it charges in runs rather than flickering. Stopping when it's
-	// full, or when it's unplugged, is free.
+	// The car's value per kWh by its charge, in three bands split at
+	// Params.CarGridSOC and CarSolarSOC: below the first CarGrid (over the night
+	// import price, so it buys when low); then falling in a straight line from
+	// CarSolarHi to CarSolarLo (over export, so it takes surplus over selling);
+	// then from CarSpare (under export) to $0 at full, so it only takes what
+	// can't be sold.
+	CarGrid, CarSolarHi, CarSolarLo, CarSpare float64
+	// CarStop is charged for stopping the car while it's plugged in and short
+	// of the spare band, so it charges in runs rather than flickering. Stopping
+	// in the spare band, or when it's unplugged, is free.
 	CarStop  float64
 	PWWear   float64 // $/kWh through PW2, charge and discharge
 	Unserved float64 // $/kWh of load that goes dark; dwarfs everything else
@@ -61,13 +61,12 @@ type PlanSlot struct {
 type Grid struct {
 	B3StepWh  float64
 	PWStepWh  float64
-	CarLevels int
 }
 
 // DefaultGrid is fine enough that a 10-min slot spans more than one B3 step
 // (coarser, interpolation noise makes the plan jumpy), and coarse
 // enough to solve in well under the replanning interval.
-var DefaultGrid = Grid{B3StepWh: 500, PWStepWh: 500, CarLevels: 5}
+var DefaultGrid = Grid{B3StepWh: 500, PWStepWh: 500}
 
 // PlanStep is one slot of the plan, rolled forward from the actual state.
 type PlanStep struct {
@@ -178,11 +177,10 @@ func Solve(p Params, w Weights, g Grid, h []PlanSlot, s0 State, miner0 Miner, pr
 	}
 	// The car only adds to the state if it could charge: plugged in at some
 	// point and below its limit.
-	levels := 1
+	s.car = []float64{max(0, s0.CarShortWh)}
 	if s0.CarShortWh > 0 && slices.ContainsFunc(h, func(x PlanSlot) bool { return x.CarPluggedIn }) {
-		levels, s.carStates = g.CarLevels, 2
+		s.car, s.carStates = carAxis(p, s0.CarShortWh), 2
 	}
-	s.car = carAxis(s0.CarShortWh, levels)
 	s.pwStates = make([]int, len(h)+1)
 	for t := range s.pwStates {
 		s.pwStates[t] = 1
@@ -258,7 +256,7 @@ func (s *solver) sweep(t int) {
 func (s *solver) sweepState(t int, st State, r running, set func(carOn bool, v float64)) {
 	x := s.h[t]
 	stop := 0.0
-	if x.CarPluggedIn && st.CarShortWh > 1 {
+	if x.CarPluggedIn && s.carStopCharged(st) {
 		stop = s.w.CarStop
 	}
 	var bestScore, bestTotal [2]float64
@@ -377,32 +375,52 @@ func (s *solver) evaluate(t int, x PlanSlot, st State, r running, a Action) (Bre
 // stepCost is the cost of taking a in one slot, changes from r included.
 func (s *solver) stepCost(x PlanSlot, st State, r running, a Action, f Flows) Breakdown {
 	b := s.slotCost(x, f)
-	b.Car = -s.carValue(st, f.CarWh) - s.w.CarSolar*carSolarWh(f)/1000
+	b.Car = -s.carValue(st, f.CarWh)
 	b.Action = a
 	if a.Miner != r.miner && !x.GridDown {
 		b.Miner = s.w.MinerTransition * math.Abs(s.p.MinerW[a.Miner]-s.p.MinerW[r.miner]) / s.p.MinerW[MinerStandard]
 	}
-	if r.car && a.Car == CarOff && x.CarPluggedIn && st.CarShortWh > 1 {
+	if r.car && a.Car == CarOff && x.CarPluggedIn && s.carStopCharged(st) {
 		b.CarStop = s.w.CarStop
 	}
 	return b
 }
 
-// carSolarWh is how much of the car's charge in a slot came from solar: what
-// the grid and PW2 didn't cover, counting them as feeding the car first. B3
-// counts as solar: it only ever charges from it.
-func carSolarWh(f Flows) float64 {
-	return max(0, f.CarWh-f.ImportWh-f.PWDischargeWh)
+// carSOC is where st has the car, 0 to 1.
+func (s *solver) carSOC(st State) float64 {
+	return (s.p.CarLimitWh - st.CarShortWh) / s.p.CarCapacityWh
 }
 
-// carValue is what wh more in the car is worth, from where st has it: CarValue
-// per kWh at empty, falling linearly to 0 at full, taken at the charge's middle.
+// carStopCharged is whether stopping the car at st costs CarStop: short of
+// its limit and below the spare band.
+func (s *solver) carStopCharged(st State) bool {
+	return st.CarShortWh > 1 && s.carSOC(st) < s.p.CarSolarSOC
+}
+
+// carValue is what wh more in the car is worth from where st has it: the
+// band values integrated over the charge it adds.
 func (s *solver) carValue(st State, wh float64) float64 {
 	if wh <= 0 {
 		return 0
 	}
-	mid := s.p.CarLimitWh - st.CarShortWh + wh/2
-	return wh / 1000 * s.w.CarValue * max(0, 1-mid/s.p.CarCapacityWh)
+	from := s.carSOC(st)
+	to := from + wh/s.p.CarCapacityWh
+	a, b := s.p.CarGridSOC, s.p.CarSolarSOC
+	kWh := s.p.CarCapacityWh / 1000
+	return kWh * (band(from, to, 0, a, s.w.CarGrid, s.w.CarGrid) +
+		band(from, to, a, b, s.w.CarSolarHi, s.w.CarSolarLo) +
+		band(from, to, b, 1, s.w.CarSpare, 0))
+}
+
+// band integrates, over from..to, a value falling in a straight line from v0
+// at lo to v1 at hi (zero outside lo..hi).
+func band(from, to, lo, hi, v0, v1 float64) float64 {
+	x0, x1 := max(from, lo), min(to, hi)
+	if x1 <= x0 {
+		return 0
+	}
+	at := func(x float64) float64 { return v0 + (v1-v0)*(x-lo)/(hi-lo) }
+	return (x1 - x0) * (at(x0) + at(x1)) / 2
 }
 
 func (s *solver) slotCost(x PlanSlot, f Flows) Breakdown {
@@ -425,7 +443,7 @@ func (s *solver) terminal(st State) float64 {
 func (s *solver) lookup(t int, st State, r running) float64 {
 	b0, b1, fb := bracket(s.b3, st.B3Wh)
 	p0, p1, fp := bracket(s.pw, st.PWWh)
-	c0, c1, fc := bracket(s.car, st.CarShortWh)
+	c0, c1, fc := bracketCar(s.car, st.CarShortWh)
 	v := s.v[t]
 	at := func(b, p, c int) float64 { return v[s.idx(t, b, p, c, r)] }
 	lerp := func(a, b, f float64) float64 { return a + (b-a)*f }
@@ -617,12 +635,38 @@ func axis(lo, hi, step float64) []float64 {
 	return pts
 }
 
-// carAxis spans the car's current shortfall; it can only fall from here.
-func carAxis(shortWh float64, levels int) []float64 {
-	if shortWh <= 0 || levels < 2 {
-		return []float64{max(0, shortWh)}
+// carAxis is the car's grid as shortfalls, ascending: fixed SOC points at
+// empty, the band edges, the bands' middles and full, kept from the highest at
+// or below where the car is now (it only charges up) to its limit.
+func carAxis(p Params, shortWh float64) []float64 {
+	a, b := p.CarGridSOC, p.CarSolarSOC
+	var pts []float64
+	for _, soc := range []float64{1, (b + 1) / 2, b, (a + b) / 2, a, 0} {
+		pt := p.CarLimitWh - soc*p.CarCapacityWh
+		if pt <= 0 {
+			pts = []float64{0} // at or above the limit: the limit is the top
+			continue
+		}
+		pts = append(pts, pt)
+		if pt >= shortWh {
+			break
+		}
 	}
-	return axis(0, shortWh, shortWh/float64(levels-1))
+	return pts
+}
+
+// bracketCar is bracket for the car's unevenly spaced grid.
+func bracketCar(pts []float64, v float64) (lo, hi int, frac float64) {
+	if len(pts) == 1 || v <= pts[0] {
+		return 0, 0, 0
+	}
+	for i := 1; i < len(pts); i++ {
+		if v < pts[i] {
+			return i - 1, i, (v - pts[i-1]) / (pts[i] - pts[i-1])
+		}
+	}
+	last := len(pts) - 1
+	return last, last, 0
 }
 
 // bracket returns the grid points either side of v and v's fraction between

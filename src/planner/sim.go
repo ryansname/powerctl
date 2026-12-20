@@ -93,9 +93,12 @@ type Params struct {
 	CarLowW float64 // 8A
 	CarMaxW float64 // 16A
 	// The car holds CarCapacityWh when full and CarLimitWh at its charge limit,
-	// where CarShortWh reaches 0. They set where it is on Weights.CarValue's line.
+	// where CarShortWh reaches 0. They set where it is in the car's value
+	// bands, which split at CarGridSOC and CarSolarSOC (0 to 1).
 	CarCapacityWh float64
 	CarLimitWh    float64
+	CarGridSOC    float64
+	CarSolarSOC   float64
 	MinerW        [3]float64 // indexed by Miner
 }
 
@@ -135,6 +138,8 @@ func DefaultParams(slotHours float64) Params {
 		CarMaxW:       16 * 240,
 		CarCapacityWh: 75000,
 		CarLimitWh:    75000,
+		CarGridSOC:    0.20,
+		CarSolarSOC:   0.90,
 		MinerW:        [3]float64{0, 850, 1350},
 	}
 }

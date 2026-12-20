@@ -70,10 +70,26 @@ Plus the car and `Miner` (Off 0W / Eco ~850W / Standard ~1350W).
 The car is off, 8A or 16A (at a nominal 240V). Fixed rates only: following the
 surplus (an Excess mode, dropped) meant a command to the car every minute, and
 each one goes through Tesla's metered Fleet API. Changing between on modes is free. Stopping while plugged in and
-short costs Car Stop Cost; stopping when full is free, and so is the first stop
+short costs Car Stop Cost; stopping when full or in the spare band is free, and so is the first stop
 of a car that started by itself (the previous plan didn't have it on). Whether
 the car is charging is part of the state, so the stop is priced exactly and the
 planner starts only when it expects the run to pay.
+
+The car's value per kWh depends only on its SOC, in three bands split at Car
+Grid Charge Below (A) and Car Solar Charge Below (B), priced off the tariff:
+
+| SOC | Value | So it |
+|---|---|---|
+| 0–A | night import + 2¢ | buys at the night rate to reach A |
+| A–B | peak export → base export + 1¢, linear | takes surplus over selling it |
+| B–100% | base export − 1¢ → $0, linear | only takes what would be curtailed |
+
+It falls the whole way, so each kWh is worth no more than the one before. It
+was tried as a bonus on car charge "from solar" instead, but storage moves
+energy in time: B3 into the car tonight and the grid for the house in the
+morning earned the bonus on grid energy. Valuing the car by SOC alone leaves
+where its energy comes from to the planner's prices, which already know what a
+kWh in B3 will save later.
 
 PW2 can be forced to discharge, only in a weekday peak (07–11, 17–21). Forcing
 may start in any peak slot and holds to the window's end: once its budget is
@@ -203,7 +219,8 @@ planner decisions, so it is an input, not a state dimension.
 Backward DP over 10-min slots from now to 06:00 three days on (54–78h,
 Solcast's today, tomorrow and day 3 plus day 3's night).
 
-- Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car shortfall (5) × car
+- Grid: B3 0.5kWh (~88) × PW2 0.5kWh (~27) × car SOC (up to 6: 0, A,
+  mid-way, B, mid-way, 100%, from the highest at or below the car to its limit) × car
   charging (2, only while it could charge) × miner mode (3); linear
   interpolation of the value function between grid points. Both car states
   take the same actions and differ only by the stop, so one scan prices both.
@@ -218,13 +235,9 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
 - ≈ 57k × 22 × 288 ≈ 360M step evaluations as an upper bound — a second or two
   in Go, much less after pruning. No
   sliding/coarse horizon needed; add it only if profiling says so.
-- Slot cost: `import×price − export×price − car_kWh×car_value×(1 − car_SOC)
-  − car_solar_kWh×car_solar_bonus − miner_kWh×mining_value + PW2_kWh×wear
-  + miner_transition_cost + car_stop_cost`. car_solar_kWh is the car's charge
-  less the grid import and PW2 discharge that slot, counting those as feeding
-  the car first (B3 counts as solar: it only charges from it). So the car takes
-  curtailed power at any value, takes surplus over selling it with the bonus,
-  and buys from the grid only when the line alone (low SOC) beats the price.
+- Slot cost: `import×price − export×price − car value (its bands integrated
+  over the charge added) − miner_kWh×mining_value + PW2_kWh×wear
+  + miner_transition_cost + car_stop_cost`.
   Floors are infeasible; unserved load costs far more than anything else. The
   current miner mode is read from live state.
 - Terminal value: stored kWh × the base export price. The horizon ends at 06:00
@@ -248,7 +261,7 @@ Solcast's today, tomorrow and day 3 plus day 3's night).
   is acted on and the plan is redone every 10 min, so far slots only steer the
   near ones. Slot 0 and B3 at 6h matched the all-10-min solve in the tests;
   the published plan is expanded back to 10 min. The worst case (78h, car
-  plugged in throughout, a peak every day) takes ~6.5s on an M1, ~26s at
+  plugged in throughout, a peak every day) takes ~7s on an M1 with the car nearly empty (6 car points; ~4.5s at 73%), ~26s at
   10 min throughout. B3 is gridded at 500 Wh: at
   1000 Wh a 10-min slot moves less than one step, so interpolation noise made
   the Multiplus jump between near-equal timings (twice the setpoint travel and
@@ -280,20 +293,20 @@ Each number carries this description as a `description` attribute.
 
 | Setting | Unit | Meaning |
 |---|---|---|
-| Car Value When Empty | $/kWh | Worth of a kWh into an empty car, falling linearly to $0 at 100% (taken at the slot's mid-charge); only charged up to the limit |
-| Car Solar Bonus | $/kWh | Added to the car's value for its charge from solar or B3, not the grid or PW2; above the export price, surplus fills the car to 100% |
+| Car Grid Charge Below | % | A: below it the car buys at the night rate |
+| Car Solar Charge Below | % | B: up to it surplus goes into the car over selling; above it, only what would be curtailed |
 | PW2 Wear Cost | $/kWh | Per kWh in or out of PW2; makes B3 go first |
 | Mining Value | $/kWh | What a kWh into the miner earns; follows BTC/NZD |
 | Miner Change Cost | $ | Per miner mode change, pro rata by watts |
 | Miner Start Margin | $ | Miner runs at a decision point only if it wins by this |
 | Plan Hold Margin | $ | What B3 is doing is kept unless a change beats it by this, slot to slot and replan to replan |
-| Car Stop Cost | $ | Stopping the car while plugged in and short of its limit |
+| Car Stop Cost | $ | Stopping the car while plugged in, short of its limit and below B |
 | Load Forecast Percentile | % | Which percentile of the last 28 days' base load to plan for |
 | Current Load Blend Hours | h | Forecast starts at current base load and moves linearly to history over this long |
 | Assumed Outage Length | h | How long a current/expected outage is planned to last |
 | Miner Morning / Evening Decision Hour | h | The miner's two daily decision points |
 | B2 Effective Capacity | kWh | What B2 really holds |
-| Car Battery Capacity | kWh | Converts car % to kWh, and where the car is on its value line |
+| Car Battery Capacity | kWh | Converts car % to kWh |
 
 Prices come from the shared Octopus constants (`ImportPrice`, `ExportPrice`).
 

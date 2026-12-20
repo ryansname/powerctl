@@ -12,7 +12,10 @@ import (
 
 func testWeights() Weights {
 	return Weights{
-		CarValue:        0.25,
+		CarGrid:         0.35, // the test horizon: 0.30 import, 0.10 export
+		CarSolarHi:      0.25,
+		CarSolarLo:      0.15,
+		CarSpare:        0.08,
 		PWWear:          0.02,
 		Unserved:        10,
 		MinerTransition: 0.5,
@@ -392,42 +395,72 @@ func TestSolve_ForcingHoldsToTheEndOfThePeak(t *testing.T) {
 
 // A kWh into the car is worth less the fuller it is: at night power a car at
 // 20% (worth $0.48/kWh) charges, one at 80% ($0.12/kWh) waits.
-func TestSolve_CarTakesSolarOverExportWhenNearlyFull(t *testing.T) {
+// The car's three bands at the site's prices: it buys at the night rate only
+// when low, takes surplus over selling until the spare band, and in that band
+// only takes what can't be sold.
+func TestSolve_CarValueBands(t *testing.T) {
 	p := DefaultParams(tenMin)
 	w := testWeights()
-	w.CarValue, w.CarStop, w.StorageValue = 0.60, 0, 0.10
-	sunny := horizon(12, func(_ int, x *PlanSlot) { x.Solar2W, x.BaseLoadW, x.CarPluggedIn = 5000, 500, true })
+	w.CarGrid, w.CarSolarHi, w.CarSolarLo, w.CarSpare = 0.24, 0.19, 0.15, 0.13
+	w.CarStop, w.StorageValue = 0, 0.14
 	night := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW, x.ImportPrice, x.CarPluggedIn = 500, 0.22, true })
-	full := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh, CarShortWh: 0.05 * p.CarCapacityWh}
-	carWh := func(h []PlanSlot, w Weights, s0 State) float64 {
+	sunny := horizon(12, func(_ int, x *PlanSlot) {
+		x.Solar2W, x.BaseLoadW, x.ExportPrice, x.CarPluggedIn = 4000, 500, 0.14, true
+	})
+	curtailing := horizon(12, func(_ int, x *PlanSlot) {
+		x.Solar2W, x.BaseLoadW, x.ExportPrice, x.CarPluggedIn = 9000, 500, 0.14, true
+	})
+	empty := State{B3Wh: p.B3FloorWh, PWWh: p.PWFloorWh}
+	full := State{B3Wh: p.B3CapacityWh, PWWh: p.PWCapacityWh}
+	carWh := func(h []PlanSlot, s0 State, soc float64) float64 {
+		s0.CarShortWh = (1 - soc) * p.CarCapacityWh
 		wh := 0.0
 		for _, st := range Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps {
 			wh += st.Flows.CarWh
 		}
 		return wh
 	}
-	assert.Zero(t, carWh(sunny, w, full), "at 95% the line is under the export price")
-	w.CarSolar = 0.15
-	assert.InDelta(t, 0.05*p.CarCapacityWh, carWh(sunny, w, full), 1, "solar fills it")
-	assert.Positive(t, carWh(night, w, full), "B3 is solar too")
-	b3Empty := full
-	b3Empty.B3Wh = p.B3FloorWh
-	assert.Zero(t, carWh(night, w, b3Empty), "the bonus isn't paid on the grid or PW2")
+	assert.Positive(t, carWh(night, empty, 0.10), "low: buys at the night rate")
+	assert.Zero(t, carWh(night, empty, 0.50), "not low: doesn't buy")
+	long := horizon(72, func(_ int, x *PlanSlot) { x.BaseLoadW, x.ImportPrice, x.CarPluggedIn = 1500, 0.22, true })
+	short := State{B3Wh: p.B3FloorWh + 10000, PWWh: p.PWFloorWh}
+	assert.Zero(t, carWh(long, short, 0.50), "nor move B3 into it, to buy for the house later")
+	assert.Positive(t, carWh(night, full, 0.50), "but B3 that would only be sold goes in")
+	assert.Positive(t, carWh(sunny, full, 0.50), "takes surplus over selling it")
+	assert.Zero(t, carWh(sunny, full, 0.95), "spare band: sells what it can")
+	assert.Positive(t, carWh(curtailing, full, 0.95), "spare band: takes what can't be sold")
 }
 
-func TestSolve_CarValueFallsWithItsCharge(t *testing.T) {
+func TestCarValue_IntegratesTheBands(t *testing.T) {
 	p := DefaultParams(tenMin)
-	w := testWeights()
-	w.CarValue, w.CarStop = 0.60, 0
-	h := horizon(12, func(_ int, x *PlanSlot) { x.BaseLoadW, x.ImportPrice, x.CarPluggedIn = 500, 0.22, true })
-	carWh := func(soc float64) float64 {
-		s0 := State{B3Wh: p.B3FloorWh, PWWh: p.PWFloorWh, CarShortWh: (1 - soc) * p.CarCapacityWh}
-		wh := 0.0
-		for _, st := range Solve(p, w, DefaultGrid, h, s0, MinerOff, nil).Steps {
-			wh += st.Flows.CarWh
+	w := Weights{CarGrid: 0.24, CarSolarHi: 0.19, CarSolarLo: 0.15, CarSpare: 0.13}
+	s := &solver{p: p, w: w}
+	whole := s.carValue(State{CarShortWh: p.CarLimitWh}, p.CarCapacityWh)
+	want := 75 * (0.2*0.24 + 0.7*(0.19+0.15)/2 + 0.1*0.13/2)
+	assert.InDelta(t, want, whole, 1e-9)
+	inA := s.carValue(State{CarShortWh: 0.9 * p.CarCapacityWh}, 1000) // 10%→11.3%
+	assert.InDelta(t, 0.24, inA, 1e-9)
+}
+
+func TestCarAxis_FixedPointsFromTheCarUp(t *testing.T) {
+	p := DefaultParams(tenMin) // A 20%, B 90%
+	kWh := func(pts []float64) []float64 {
+		out := make([]float64, len(pts))
+		for i, v := range pts {
+			out[i] = math.Round(v) / 1000
 		}
-		return wh
+		return out
 	}
-	assert.Greater(t, carWh(0.20), 5000.0)
-	assert.Zero(t, carWh(0.80))
+	// 100% 95% 90% 55% 20% 0% as shortfalls of a 75 kWh car.
+	assert.Equal(t, []float64{0, 3.75, 7.5, 33.75, 60, 75}, kWh(carAxis(p, 70000)))
+	assert.Equal(t, []float64{0, 3.75, 7.5, 33.75}, kWh(carAxis(p, 30000)), "at 60%: from 55% up")
+	p.CarLimitWh = 0.8 * p.CarCapacityWh
+	assert.Equal(t, []float64{0, 18.75}, kWh(carAxis(p, 10000)), "limit 80%, at ~67%: 55% up to the limit")
+}
+
+func TestSolve_StoppingInTheSpareBandIsFree(t *testing.T) {
+	p := DefaultParams(tenMin)
+	s := &solver{p: p, w: testWeights()}
+	assert.True(t, s.carStopCharged(State{CarShortWh: 0.5 * p.CarCapacityWh}))
+	assert.False(t, s.carStopCharged(State{CarShortWh: 0.05 * p.CarCapacityWh}))
 }

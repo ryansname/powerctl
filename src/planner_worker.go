@@ -71,18 +71,18 @@ type plannerSetting struct {
 // export earned, minus the value of energy put into the car and the miner, plus
 // PW2 wear and miner changes, minus the value of energy still stored when the
 // plan ends. Most settings are the prices in that sum; the margins only break
-// near-ties. Starting values keep the stated priorities: stored energy that's
-// needed (0.40) > car (0.30) > selling (0.14–0.24) > mining (0.09).
+// near-ties. The car's are SOC points instead: its prices come from the tariff,
+// so they sit either side of import and export wherever those move.
 //
 // Mining's starting value is from 2026's FPPS payouts, which held at
 // 6.06e-5 BTC per (TH/s·day) × T of difficulty to within ±0.4% all year. On
 // Standard (82 TH/s at 1,360W) at 145T difficulty that is 1.05e-6 BTC/kWh, or
 // $0.09/kWh at NZD 87k per BTC. It halves with the 2028 block-reward halving.
 var plannerSettings = []plannerSetting{
-	{"car_value_empty", "Car Value When Empty", unitNZDPerKWh, "mdi:car-electric", 0, 2, 0.01, 0.60,
-		"What a kWh into an empty car is worth. It falls in a straight line to $0 at 100%, so at 50% it's half this: the car only buys from the grid when low (Car Solar Bonus adds to it for solar). Car Stop Cost pushes it on to the limit once started."},
-	{"car_value_solar", "Car Solar Bonus", unitNZDPerKWh, "mdi:solar-power", 0, 1, 0.01, 0.15,
-		"Added to Car Value for each kWh into the car from solar or B3 rather than the grid or PW2. Above the export price, the car takes surplus instead of it being sold, all the way to 100%."},
+	{"car_grid_below", "Car Grid Charge Below", "%", "mdi:car-electric", 0, 100, 5, 20,
+		"Below this the car is worth just over the night import price, so it buys at night to get here. Above it, it charges only from what would otherwise be sold or thrown away."},
+	{"car_solar_below", "Car Solar Charge Below", "%", "mdi:solar-power", 0, 100, 5, 90,
+		"Up to this the car is worth more than selling (falling from the peak to the base export price), so surplus goes into it. Above it, worth less than selling and falling to $0 at 100%, it only takes power that would be curtailed. Stopping up here costs no Car Stop Cost."},
 	{"pw2_wear", "PW2 Wear Cost", unitNZDPerKWh, "mdi:battery-sync", 0, 0.5, 0.01, 0.05,
 		"Cost of every kWh into or out of the Powerwall. B3 has none, so this is what makes the planner use B3 first."},
 	{"mining_value", "Mining Value", unitNZDPerKWh, "mdi:bitcoin", 0, 1, 0.01, 0.09,
@@ -117,7 +117,7 @@ var retiredPlannerSettings = []string{
 	"storage_tomorrow", "storage_beyond", "mining_fraction", "mining_export_multiplier", "load_pessimism",
 	"storage_needed", "storage_surplus", // the horizon now runs far enough that the end value doesn't steer it
 	"pw2_high_penalty", // built in, and only while expecting power cuts with the grid up
-	"car_value",        // now car_value_empty: the value falls with the car's charge
+	"car_value", "car_value_empty", "car_value_solar", // now the car's value bands
 }
 
 func (s plannerSetting) id() string { return plannerSettingPrefix + s.key }
@@ -359,6 +359,7 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	p.CarCapacityWh = s.settings["car_capacity"] * 1000
 	p.CarLimitWh = s.carLimit / 100 * p.CarCapacityWh
 	set := s.settings
+	p.CarGridSOC, p.CarSolarSOC = set["car_grid_below"]/100, max(set["car_grid_below"], set["car_solar_below"])/100
 
 	start := now.Truncate(plannerSlot)
 	y, m, d := now.Local().Date()
@@ -433,8 +434,12 @@ func buildPlannerProblem(s plannerSnapshot, lp *LoadProfile, now time.Time) plan
 	return plannerProblem{
 		params: p,
 		weights: planner.Weights{
-			CarValue:        set["car_value_empty"],
-			CarSolar:        set["car_value_solar"],
+			// The car's bands at the tariff: just over the night import, then
+			// over export (peak to base), then under it.
+			CarGrid:         importNightNZD + 0.02,
+			CarSolarHi:      exportPeakNZD,
+			CarSolarLo:      exportBaseNZD + 0.01,
+			CarSpare:        exportBaseNZD - 0.01,
 			CarStop:         set["car_stop"],
 			PWWear:          set["pw2_wear"],
 			Unserved:        plannerUnservedNZDkWh,

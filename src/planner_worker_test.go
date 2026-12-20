@@ -270,7 +270,7 @@ func TestEchoPlannerCommands_EchoesEachNewCommandOnce(t *testing.T) {
 	assert.Equal(t, st.stateTopic(), msg.Topic)
 	assert.Equal(t, "0.42", string(msg.Payload))
 
-	data.TopicData[st.commandTopic()] = &FloatTopicData{Current: 99}
+	data.TopicData[st.commandTopic()] = &FloatTopicData{Current: st.max + 1}
 	echoPlannerCommands(data, last, sender)
 	assert.Equal(t, formatSetting(st.max), string((<-out).Payload), "clamped to the setting's range")
 }
@@ -368,7 +368,7 @@ func BenchmarkSolveCoarse78h(b *testing.B) {
 	}
 	h := coarsenHorizon(fine)
 	s0 := planner.State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh / 2, CarShortWh: 20000}
-	w := planner.Weights{CarValue: 0.25, PWWear: 0.05, Unserved: 1, StorageValue: 0.14, MinerTransition: 0.1, HoldMargin: 0.02}
+	w := planner.Weights{CarGrid: 0.24, CarSolarHi: 0.19, CarSolarLo: 0.15, CarSpare: 0.13, PWWear: 0.05, Unserved: 1, StorageValue: 0.14, MinerTransition: 0.1, HoldMargin: 0.02}
 	b.ReportMetric(float64(len(h)), "slots")
 	for b.Loop() {
 		planner.Solve(p, w, planner.DefaultGrid, h, s0, planner.MinerOff, nil)
