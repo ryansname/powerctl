@@ -220,10 +220,14 @@ const plannerPeakBudgetWh = 5500
 const plannerVoteSource = "planner"
 
 // peakForce is where PW2 was when the planner's discharge vote first went on in
-// the peak starting at window.
+// the peak starting at window, and whether its budget is spent.
 type peakForce struct {
 	window  time.Time
 	startWh float64
+	// spent latches for the rest of the window: PW2 at its floor soaks B3's
+	// export, so its SOC dithers across the floor, and each crossing stopped and
+	// restarted the discharge (2026-12-17: 8 mode flips 08:03–08:45).
+	spent bool
 }
 
 // peakStart is the start of the peak window containing t: 07:00 or 17:00.
@@ -279,7 +283,8 @@ func peakVote(now time.Time, active bool, a plannerAction, pwWh, reserveWh float
 		*force = peakForce{window: w, startWh: pwWh}
 	}
 	floor := max(reserveWh, force.startWh-plannerPeakBudgetWh)
-	if pwWh <= floor {
+	if force.spent || pwWh <= floor {
+		force.spent = true
 		return VoteNoOpinion, "peak budget spent"
 	}
 	return VoteOn, fmt.Sprintf("peak export, %.1f kWh to go", (pwWh-floor)/1000)

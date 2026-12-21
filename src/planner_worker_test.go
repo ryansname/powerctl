@@ -292,6 +292,12 @@ func TestPeakVote(t *testing.T) {
 	want, reason := peakVote(peak.Add(10*time.Minute), true, forcing, 7500, 3000, &force)
 	assert.Equal(t, VoteNoOpinion, want, reason)
 	assert.Equal(t, "peak budget spent", reason)
+	want, _ = peakVote(peak.Add(15*time.Minute), true, forcing, 7700, 3000, &force)
+	assert.Equal(t, VoteNoOpinion, want, "stays spent as PW2 soaks export back over the floor")
+	want, _ = peakVote(peak.Add(24*time.Hour), true,
+		newPlannerAction(planner.Action{Mode: planner.Match, PWForce: true}, peak.Add(24*time.Hour-5*time.Minute)),
+		7700, 3000, &force)
+	assert.Equal(t, VoteOn, want, "the next peak starts afresh")
 
 	want, _ = peakVote(peak.Add(-time.Hour), true, forcing, 13000, 3000, &force)
 	assert.Equal(t, VoteNoOpinion, want, "not a peak")
