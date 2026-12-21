@@ -24,7 +24,7 @@ type DynamicInputConfig struct {
 	MultiplusSetpointCmdTopic string
 	CarChargingEnabledTopic   string
 	CarChargingActiveTopic    string
-	CarAwakeTopic             string // a sleeping car isn't charging, whatever its last poll said
+	CarAwakeTopic             string // HACK: a sleeping car isn't charging, whatever its last poll said (see carChargerPowerW)
 	CarBatterySOCTopic        string
 	CarBattery3CutoffTopic    string
 	Solar34PowerTopics        []string

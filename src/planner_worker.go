@@ -294,14 +294,33 @@ func plannerSettingsFrom(d DisplayData) map[string]float64 {
 	return out
 }
 
-// carChargerPowerW is the car's charging power, 0 while it sleeps: Fleet stops
-// polling a sleeping car, so the last reading of a charge that finished between
-// polls would otherwise stand (2026-12-21: 3.7kW for 3h after it ended).
+// HACK, all of the car-asleep handling: Tesla Fleet polls ~10 min and skips a
+// sleeping car, so a charge that finishes between polls keeps its last reading
+// until the car next wakes (2026-12-21: charging 3.7kW at 99% for 3h after it
+// ended at 16:28). A charging car never sleeps, so asleep is used to correct
+// the stale readings. Drop these once the car streams (Fleet Telemetry).
+
+// carChargerPowerW is the car's charging power, 0 while it sleeps.
 func carChargerPowerW(d DisplayData) float64 {
 	if !d.GetBoolean(topicCarAwake) {
 		return 0
 	}
 	return d.GetFloat(topicCarChargerPower).Current
+}
+
+// carFullMarginPct is how close to its limit a charge that stopped unseen must
+// have been to count as finished.
+const carFullMarginPct = 2.0
+
+// carSOC is the car's SOC, or its limit if it fell asleep still reading as
+// charging near it: the charge reached the limit unseen, and planning to charge
+// a car that is full would wake it for commands that can't take.
+func carSOC(d DisplayData) float64 {
+	soc, limit := d.GetFloat(topicCarBatterySOC).Current, d.GetFloat(topicCarChargeLimit).Current
+	if !d.GetBoolean(topicCarAwake) && d.GetString(topicCarCharging) == "charging" && soc >= limit-carFullMarginPct {
+		return max(soc, limit)
+	}
+	return soc
 }
 
 func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerSnapshot {
@@ -310,7 +329,7 @@ func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerS
 		b3SOC:         d.GetFloat(topicBattery3SOC).Current,
 		pwSOC:         d.GetFloat(PowerwallSOCTopic).Current,
 		b2Wh:          d.GetFloat(TopicBattery2Energy).Current,
-		carSOC:        d.GetFloat(topicCarBatterySOC).Current,
+		carSOC:        carSOC(d),
 		carLimit:      d.GetFloat(topicCarChargeLimit).Current,
 		carPluggedIn:  d.GetBoolean(topicCarPluggedIn) && d.GetString(topicCarLocation) == "home",
 		gridUp:        d.GetBoolean(topicGridStatus),

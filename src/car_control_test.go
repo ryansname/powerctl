@@ -16,7 +16,7 @@ func carPlan(mode planner.CarMode) plannerAction {
 }
 
 func carHome() carInput {
-	return carInput{enabled: true, plannerActive: true, home: true, plugged: true, amps: 16}
+	return carInput{enabled: true, plannerActive: true, home: true, plugged: true, awake: true, amps: 16}
 }
 
 func services(cmds []carCommand) []string {
@@ -99,4 +99,19 @@ func TestCarControl_WakesThenBacksOffWhenCommandsDontTake(t *testing.T) {
 	assert.Empty(t, cmds)
 	cmds, _ = c.step(at, newPlannerAction(planner.Action{Car: planner.CarOff}, at), in)
 	assert.Equal(t, []string{"switch.turn_off"}, services(cmds), "caught up: back to a minute")
+}
+
+// A sleeping car isn't charging, so stopping it or resting its amps isn't
+// worth waking it for; a plan to charge still is.
+func TestCarControl_LeavesASleepingCarAloneWhenOff(t *testing.T) {
+	var c carControl
+	in := carHome()
+	in.awake, in.switchOn, in.amps = false, true, 8
+	cmds, why := c.step(carT0, carPlan(planner.CarOff), in)
+	assert.Empty(t, cmds)
+	assert.Equal(t, "car asleep", why)
+
+	in.switchOn = false
+	cmds, _ = c.step(carT0, carPlan(planner.Car16A), in)
+	assert.Equal(t, []string{"number.set_value 16", "switch.turn_on"}, services(cmds))
 }

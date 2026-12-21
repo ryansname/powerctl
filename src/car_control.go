@@ -35,7 +35,7 @@ const (
 
 // CarControlTopics are the topics carControl reads.
 func CarControlTopics() []string {
-	return []string{TopicCarControlState, topicCarLocation, topicCarChargerSwitch, topicCarChargingAmps}
+	return []string{TopicCarControlState, topicCarLocation, topicCarChargerSwitch, topicCarChargingAmps, topicCarAwake}
 }
 
 // carInput is what carControl reads each tick.
@@ -43,6 +43,7 @@ type carInput struct {
 	enabled       bool // powerctl_car_control
 	plannerActive bool
 	home, plugged bool
+	awake         bool    // HACK: see carChargerPowerW
 	switchOn      bool    // the charge switch: charging, or asked to
 	amps          float64 // the charge current setting
 }
@@ -53,6 +54,7 @@ func extractCarInput(d DisplayData) carInput {
 		plannerActive: d.GetBoolean(TopicPlannerActiveState),
 		home:          d.GetString(topicCarLocation) == "home",
 		plugged:       d.GetBoolean(topicCarPluggedIn),
+		awake:         d.GetBoolean(topicCarAwake),
 		switchOn:      d.GetBoolean(topicCarChargerSwitch),
 		amps:          d.GetFloat(topicCarChargingAmps).Current,
 	}
@@ -105,6 +107,13 @@ func (c *carControl) step(now time.Time, plan plannerAction, in carInput) ([]car
 	}
 	target := carAmps(a.Car)
 	why := "plan " + a.Car.String()
+	if target == 0 && !in.awake {
+		// HACK (see carChargerPowerW): asleep, it isn't charging whatever the
+		// switch last read, and the rest amps can wait until it wakes, so
+		// there's nothing worth waking it for.
+		c.lastSent, c.woke, c.gap = "", false, carCommandGap
+		return nil, "car asleep"
+	}
 
 	var cmds []carCommand
 	setAmps := func(amps float64) {

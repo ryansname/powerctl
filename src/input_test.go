@@ -190,3 +190,24 @@ func TestCarChargingGatedOnAwake(t *testing.T) {
 	assert.False(t, ExtractDynamicInput(data, config).CarChargingActive)
 	assert.InDelta(t, 0.0, carChargerPowerW(data), 0.001)
 }
+
+// A car that fell asleep reading as charging near its limit finished unseen.
+func TestCarSOCFullWhenAsleepMidCharge(t *testing.T) {
+	data := DisplayData{TopicData: map[string]any{
+		topicCarBatterySOC:  makeFloatTopic(99),
+		topicCarChargeLimit: makeFloatTopic(100),
+		topicCarCharging:    makeStringTopic("charging"),
+		topicCarAwake:       makeBoolTopic(true, "on"),
+	}}
+	assert.InDelta(t, 99.0, carSOC(data), 0.001)
+
+	data.TopicData[topicCarAwake] = makeBoolTopic(false, "off")
+	assert.InDelta(t, 100.0, carSOC(data), 0.001)
+
+	data.TopicData[topicCarBatterySOC] = makeFloatTopic(90) // stopped short: something else
+	assert.InDelta(t, 90.0, carSOC(data), 0.001)
+
+	data.TopicData[topicCarBatterySOC] = makeFloatTopic(99)
+	data.TopicData[topicCarCharging] = makeStringTopic("stopped")
+	assert.InDelta(t, 99.0, carSOC(data), 0.001)
+}
