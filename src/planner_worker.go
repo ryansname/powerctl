@@ -560,25 +560,33 @@ func mergeable(xs []planner.PlanSlot) bool {
 }
 
 // replanTrigger decides when to plan: on the fixed cadence, and as soon as the
-// settings differ from those the last plan used.
+// settings or the outage assumption (grid status, expecting cuts) differ from
+// those the last plan used.
 type replanTrigger struct {
 	nextRun   time.Time
 	plannedOn map[string]float64 // settings the last plan used; nil before the first
+	outage    plannerOutage
 }
 
-// due reports whether a plan should start now with these settings.
-func (r *replanTrigger) due(now time.Time, settings map[string]float64) bool {
-	return r.plannedOn == nil || !now.Before(r.nextRun) || !maps.Equal(settings, r.plannedOn)
+// plannerOutage is what the plan assumes about the grid.
+type plannerOutage struct{ gridUp, expectingCuts bool }
+
+func outageOf(s plannerSnapshot) plannerOutage { return plannerOutage{s.gridUp, s.expectingCuts} }
+
+// due reports whether a plan should start now from snap.
+func (r *replanTrigger) due(now time.Time, snap plannerSnapshot) bool {
+	return r.plannedOn == nil || !now.Before(r.nextRun) ||
+		!maps.Equal(snap.settings, r.plannedOn) || outageOf(snap) != r.outage
 }
 
-// planned records that a plan started now with these settings.
-func (r *replanTrigger) planned(settings map[string]float64, now time.Time) {
-	r.plannedOn = settings
+// planned records that a plan started now from snap.
+func (r *replanTrigger) planned(snap plannerSnapshot, now time.Time) {
+	r.plannedOn, r.outage = snap.settings, outageOf(snap)
 	r.nextRun = now.Truncate(plannerInterval).Add(plannerInterval)
 }
 
 // plannerWorker keeps the base-load profile up to date and plans on a fixed
-// cadence, and on the next reading after a setting changes, solving off the
+// cadence, and on the next reading after a setting or the grid changes, solving off the
 // main loop so a slow solve never stalls the readings. A changed setting is
 // planned from its command straight away rather than after the echo returns.
 // Each plan's first-slot action goes to the dynamic controller on actionOut,
@@ -624,10 +632,10 @@ func plannerWorker(
 		snap := takePlannerSnapshot(*latest, b3CapacityWh, loadNow.Value())
 		maps.Copy(snap.settings, echoed) // commands not yet back as state
 		snap.prevSteps, snap.forced = lastSteps, forced
-		if !trigger.due(now, snap.settings) {
+		if !trigger.due(now, snap) {
 			return
 		}
-		trigger.planned(snap.settings, now)
+		trigger.planned(snap, now)
 		problem := buildPlannerProblem(snap, lp, now)
 		prev := lastAction
 		running = true

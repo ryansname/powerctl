@@ -243,13 +243,30 @@ func TestBuildPlannerProblem_LoadBlendsFromNowToHistory(t *testing.T) {
 
 func TestReplanTrigger_PlansOnCadenceAndOnAnySettingChange(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 13, 2, 0, 0, time.Local)
-	base := map[string]float64{"car_value": 0.30}
+	base := plannerSnapshot{settings: map[string]float64{"car_value": 0.30}, gridUp: true}
 	var r replanTrigger
 	assert.True(t, r.due(t0, base), "first plan straight away")
 	r.planned(base, t0)
 	assert.False(t, r.due(t0.Add(time.Minute), base), "nothing changed: wait for 13:10")
 	assert.True(t, r.due(time.Date(2026, 12, 14, 13, 10, 0, 0, time.Local), base))
-	assert.True(t, r.due(t0.Add(time.Second), map[string]float64{"car_value": 0.35}), "a change plans at once")
+	changed := base
+	changed.settings = map[string]float64{"car_value": 0.35}
+	assert.True(t, r.due(t0.Add(time.Second), changed), "a change plans at once")
+}
+
+func TestReplanTrigger_PlansAtOnceWhenTheGridChanges(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 47, 0, 0, time.Local)
+	up := plannerSnapshot{settings: map[string]float64{}, gridUp: true}
+	var r replanTrigger
+	r.planned(up, t0)
+	down := up
+	down.gridUp = false
+	assert.True(t, r.due(t0.Add(time.Second), down), "grid lost")
+	r.planned(down, t0.Add(time.Second))
+	assert.True(t, r.due(t0.Add(2*time.Second), up), "grid back")
+	cuts := up
+	cuts.expectingCuts = true
+	assert.True(t, r.due(t0.Add(2*time.Second), cuts), "expecting cuts")
 }
 
 func TestEchoPlannerCommands_EchoesEachNewCommandOnce(t *testing.T) {

@@ -92,7 +92,8 @@ where its energy comes from to the planner's prices, which already know what a
 kWh in B3 will save later.
 
 PW2 can be forced to discharge, only in a weekday peak (07–11, 17–21). Forcing
-may start in any peak slot and holds to the window's end: once its budget is
+may start in any peak slot and holds to the window's end (or an outage, when
+PW2 can't export): once its budget is
 spent PW2 is back to self-consumption and soaks up B3's export for the rest of
 the peak, so the planner starts late enough to finish at the end. The planner votes it into the
 discharge arbiter while Planner Active is on, so Force On/Off and safety vetoes
@@ -281,6 +282,9 @@ The planner can't know when the grid will fail or return, so it assumes:
 - **`powerctl_expecting_power_cuts` on:** plan as if the outage starts now, so
   the plan keeps PW2 room and battery reserve.
 - Otherwise: up.
+
+A change in grid status or expecting-cuts replans at once rather than waiting
+for the 10-min cadence.
 Unserved load dominates the cost, so a planned outage keeps the house lit
 before anything else. The fast layer's outage behaviour (frequency limits,
 B2 generation cap) is unchanged.

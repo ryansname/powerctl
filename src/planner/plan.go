@@ -316,6 +316,9 @@ func (s *solver) scan(t int, st State, r running, visit func(bd Breakdown, score
 	}
 	forces := []bool{false}
 	switch {
+	case x.GridDown:
+		// PW2 forms the grid and can't export, so a held force lapses (a plan
+		// that kept it voted PW2's discharge on through 2026-12-21's cuts).
 	case x.PWPeak && r.pw:
 		forces = []bool{true}
 	case x.PWPeak && !x.GridDown:
@@ -616,8 +619,8 @@ func (s *solver) allowed(t int, st State, r running, a Action) bool {
 	switch {
 	case x.GridDown && a.Miner != MinerOff,
 		!x.GridDown && !x.MinerDecision && a.Miner != r.miner,
-		a.PWForce && (!x.PWPeak || x.GridDown && !r.pw),
-		x.PWPeak && r.pw && !a.PWForce,
+		a.PWForce && (!x.PWPeak || x.GridDown),
+		x.PWPeak && r.pw && !a.PWForce && !x.GridDown,
 		a.Car != CarOff && (!x.CarPluggedIn || st.CarShortWh <= 0),
 		a.Mode == Exact:
 		return false

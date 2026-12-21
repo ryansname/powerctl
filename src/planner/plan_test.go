@@ -91,6 +91,18 @@ func TestSolve_GridDownStopsTheMiner(t *testing.T) {
 	}
 }
 
+func TestSolve_GridDownDropsAHeldPWForce(t *testing.T) {
+	p := DefaultParams(tenMin)
+	h := horizon(6, func(_ int, x *PlanSlot) { x.BaseLoadW = 500; x.PWPeak = true; x.GridDown = true })
+	s0 := State{B3Wh: p.B3CapacityWh / 2, PWWh: p.PWCapacityWh}
+	prev := Action{Mode: Match, PWForce: true}
+	plan := Solve(p, testWeights(), DefaultGrid, h, s0, MinerOff, &prev)
+
+	for _, st := range plan.Steps {
+		assert.False(t, st.Action.PWForce, "PW2 can't export off-grid")
+	}
+}
+
 func TestSolve_CarTakesSurplusOverExport(t *testing.T) {
 	p := DefaultParams(tenMin)
 	h := horizon(6, func(_ int, x *PlanSlot) { x.Solar2W = 5000; x.BaseLoadW = 500; x.CarPluggedIn = true })
