@@ -29,6 +29,7 @@ const (
 	topicCarPluggedIn     = "homeassistant/binary_sensor/plb942_fleet_charge_cable/state"
 	topicCarChargerPower  = "homeassistant/sensor/plb942_fleet_charging_power/state" // W: a template helper on the Fleet device, volts × amps (Fleet's own power is whole kW)
 	topicCarCharging      = "homeassistant/sensor/plb942_fleet_charging/state"     // "charging", "stopped", "complete", ...
+	topicCarAwake         = "homeassistant/binary_sensor/plb942_fleet_status/state" // off: asleep, which a charging car never is
 	topicMinerLoad        = "homeassistant/sensor/miner1_cur_load/state"
 	topicSolcastTomorrow  = "homeassistant/sensor/solcast_pv_forecast_forecast_tomorrow/detailedForecast"
 	topicSolcastDay3      = "homeassistant/sensor/solcast_pv_forecast_forecast_day_3/detailedForecast"
@@ -180,7 +181,7 @@ func echoPlannerCommands(d DisplayData, last map[string]float64, sender *MQTTSen
 // already subscribe to.
 func PlannerTopics() []string {
 	topics := []string{
-		topicCarChargeLimit, topicCarPluggedIn, topicCarChargerPower, topicMinerLoad,
+		topicCarChargeLimit, topicCarPluggedIn, topicCarChargerPower, topicCarAwake, topicMinerLoad,
 		topicSolcastTomorrow, topicSolcastDay3, topicBattery3SOC, topicGridStatus, topicCarBatterySOC,
 		topicHouseLoadPower2, TopicSolcastDetailedForecast, TopicBattery2Energy,
 		PowerwallSOCTopic, TopicMinerWorkmode, TopicExpectingPowerCutsState, TopicPlannerActiveState,
@@ -293,6 +294,16 @@ func plannerSettingsFrom(d DisplayData) map[string]float64 {
 	return out
 }
 
+// carChargerPowerW is the car's charging power, 0 while it sleeps: Fleet stops
+// polling a sleeping car, so the last reading of a charge that finished between
+// polls would otherwise stand (2026-12-21: 3.7kW for 3h after it ended).
+func carChargerPowerW(d DisplayData) float64 {
+	if !d.GetBoolean(topicCarAwake) {
+		return 0
+	}
+	return d.GetFloat(topicCarChargerPower).Current
+}
+
 func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerSnapshot {
 	s := plannerSnapshot{
 		settings:      plannerSettingsFrom(d),
@@ -307,7 +318,7 @@ func takePlannerSnapshot(d DisplayData, b3CapacityWh, loadNowW float64) plannerS
 		miner:         minerFromWorkmode(d.GetString(TopicMinerWorkmode)),
 		houseW:        d.GetFloat(topicHouseLoadPower2).Current,
 		minerW:        d.GetFloat(topicMinerLoad).Current,
-		carW:          d.GetFloat(topicCarChargerPower).Current,
+		carW:          carChargerPowerW(d),
 		b3CapacityWh:  b3CapacityWh,
 		loadNowW:      loadNowW,
 	}
@@ -621,7 +632,7 @@ func plannerWorker(
 			latest = &data
 			base := data.GetFloat(topicHouseLoadPower2).Current -
 				data.GetFloat(topicMinerLoad).Current -
-				data.GetFloat(topicCarChargerPower).Current
+				carChargerPowerW(data)
 			loadNow.Update(max(0, base))
 			if lp.Add(now, max(0, base)) {
 				lp.save(profilePath)

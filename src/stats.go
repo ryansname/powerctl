@@ -354,6 +354,7 @@ var preSeededTopics = []SensorMessage{
 	{Topic: topicCarPluggedIn, Value: availabilityFlagOff},
 	{Topic: topicCarChargerPower, Value: "0"},
 	{Topic: topicCarCharging, Value: "disconnected"},
+	{Topic: topicCarAwake, Value: availabilityFlagOff},
 	{Topic: topicCarBatterySOC, Value: "0"},
 	{Topic: topicMinerLoad, Value: "0"},
 	{Topic: topicSolcastTomorrow, Value: "[]"},

@@ -190,6 +190,7 @@ func BuildDynamicInverterConfig(battery2, battery3 BatteryConfig) DynamicInverte
 			MultiplusSetpointCmdTopic: TopicInverter10SetpointCmd,
 			CarChargingEnabledTopic:   TopicCarChargingEnabledState,
 			CarChargingActiveTopic:    topicCarCharging,
+			CarAwakeTopic:             topicCarAwake,
 			CarBatterySOCTopic:        topicCarBatterySOC,
 			CarBattery3CutoffTopic:    TopicCarChargingBattery3CutoffState,
 			Solar34PowerTopics:        battery3.InflowPowerTopics,

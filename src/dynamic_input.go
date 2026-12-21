@@ -24,6 +24,7 @@ type DynamicInputConfig struct {
 	MultiplusSetpointCmdTopic string
 	CarChargingEnabledTopic   string
 	CarChargingActiveTopic    string
+	CarAwakeTopic             string // a sleeping car isn't charging, whatever its last poll said
 	CarBatterySOCTopic        string
 	CarBattery3CutoffTopic    string
 	Solar34PowerTopics        []string
@@ -196,6 +197,7 @@ func (c DynamicInputConfig) Topics() []string {
 		c.MultiplusSetpointCmdTopic,
 		c.CarChargingEnabledTopic,
 		c.CarChargingActiveTopic,
+		c.CarAwakeTopic,
 		c.CarBatterySOCTopic,
 		c.CarBattery3CutoffTopic,
 		c.Battery3DCCurrentTopic,
@@ -218,7 +220,8 @@ func (c DynamicInputConfig) Topics() []string {
 func ExtractDynamicInput(data DisplayData, config DynamicInputConfig) DynamicInput {
 	dynamicAutoEnabled := data.GetBoolean(config.DynamicAutoTopic)
 	carChargingEnabled := data.GetBoolean(config.CarChargingEnabledTopic)
-	carChargingActive := data.GetString(config.CarChargingActiveTopic) == "charging"
+	carChargingActive := data.GetString(config.CarChargingActiveTopic) == "charging" &&
+		data.GetBoolean(config.CarAwakeTopic)
 
 	var forecast governor.ForecastPeriods
 	data.GetJSON(config.DetailedForecastTopic, &forecast)

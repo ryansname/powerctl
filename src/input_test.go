@@ -174,3 +174,19 @@ func TestExportPrice(t *testing.T) {
 	assert.InDelta(t, 0.1924, ExportPrice(time.Date(2026, 7, 13, 21, 30, 0, 0, time.Local)), 1e-9)        // rebate past the peak
 	assert.InDelta(t, exportBaseNZD, ExportPrice(time.Date(2026, 7, 12, 18, 0, 0, 0, time.Local)), 1e-9)  // winter Sun: no rebate
 }
+
+// A sleeping car isn't charging: Fleet's last poll of a finished charge stands.
+func TestCarChargingGatedOnAwake(t *testing.T) {
+	data, config := makeDynamicDisplayData()
+	config.CarChargingActiveTopic, config.CarAwakeTopic = topicCarCharging, topicCarAwake
+	data.TopicData[topicCarCharging] = makeStringTopic("charging")
+	data.TopicData[topicCarChargerPower] = makeFloatTopic(3664)
+
+	data.TopicData[topicCarAwake] = makeBoolTopic(true, "on")
+	assert.True(t, ExtractDynamicInput(data, config).CarChargingActive)
+	assert.InDelta(t, 3664.0, carChargerPowerW(data), 0.001)
+
+	data.TopicData[topicCarAwake] = makeBoolTopic(false, "off")
+	assert.False(t, ExtractDynamicInput(data, config).CarChargingActive)
+	assert.InDelta(t, 0.0, carChargerPowerW(data), 0.001)
+}
