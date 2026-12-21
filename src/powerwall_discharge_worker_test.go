@@ -391,3 +391,19 @@ func TestDischargeArbiter_AdoptsADischargeRunningAtStartup(t *testing.T) {
 	data <- tick
 	assert.True(t, sentSelfConsumption(), "the end of the peak hands PW2 back to self-consumption")
 }
+
+// covers: DISCHARGE-RECON-5 — the window is re-sent before it lapses, however
+// late in its half hour discharge started (17:40 → ends 18:30; hourly missed it).
+func TestTOURefreshBeforeWindowLapses(t *testing.T) {
+	for m := 0; m < 60; m++ {
+		sent := time.Date(2026, 12, 21, 17, m, 30, 0, time.Local)
+		end := touOnPeakEnd(sent)
+		assert.True(t, end.Sub(sent) >= 30*time.Minute, "sent %v ends %v", sent, end)
+		assert.False(t, touRefreshDue(sent, end))
+		assert.True(t, touRefreshDue(end.Add(-touRefreshLead), end))
+	}
+	sent := time.Date(2026, 12, 21, 17, 40, 10, 0, time.Local)
+	assert.Equal(t, time.Date(2026, 12, 21, 18, 30, 0, 0, time.Local), touOnPeakEnd(sent))
+	late := time.Date(2026, 12, 21, 23, 50, 0, 0, time.Local)
+	assert.Equal(t, time.Date(2026, 12, 22, 1, 0, 0, 0, time.Local), touOnPeakEnd(late))
+}

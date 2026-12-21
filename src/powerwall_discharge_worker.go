@@ -33,6 +33,12 @@ const pw2TimeBasedControl = "Time-Based Control" //nolint:gosec // operation mod
 // intent change (desired flips) bypasses the window and fires immediately.
 const propagationWindow = 30 * time.Second
 
+// touRefreshLead is how long before the discharge tariff's ON_PEAK window ends
+// that it is re-sent, so Tesla has the next one before this one lapses (an
+// hourly refresh let a ~50-min window lapse for 10 min each hour, and PW2
+// charged from it).
+const touRefreshLead = 15 * time.Minute
+
 // DischargeVote is an automation source's opinion on whether the Powerwall should
 // discharge. NoOpinion sources are ignored; On requests discharge; Off vetoes it.
 type DischargeVote int
@@ -173,7 +179,7 @@ func dischargeArbiter(
 	votes := make(map[string]DischargeRequest)
 	var lastSent time.Time
 	var lastSentDesired bool
-	var lastTOURefresh time.Time
+	var touEnd time.Time // when the ON_PEAK window last sent ends
 	var lastReason string
 
 	log.Println("Discharge arbiter: sending initial Octopus tariff")
@@ -216,7 +222,7 @@ func dischargeArbiter(
 			if reconcileDischarge(desired, actual, lastSentDesired, lastSent, now) {
 				if desired {
 					startDischarge(sender, backupReserve)
-					lastTOURefresh = now
+					touEnd = touOnPeakEnd(now)
 				} else {
 					stopDischarge(sender)
 				}
@@ -228,10 +234,11 @@ func dischargeArbiter(
 				// (e.g. from before a restart) is ours once we want it, so the
 				// return to Passive cleans it up.
 				lastSentDesired = true
-				if time.Since(lastTOURefresh) >= time.Hour {
+				// covers: DISCHARGE-RECON-5
+				if touRefreshDue(now, touEnd) {
 					log.Println("Discharge arbiter: refreshing discharge state")
 					startDischarge(sender, backupReserve)
-					lastTOURefresh = now
+					touEnd = touOnPeakEnd(now)
 				}
 			}
 
@@ -508,14 +515,30 @@ func sendTOUTariff(sender *MQTTSender) {
 	})
 }
 
+// touWindowMinutes is the discharge tariff's ON_PEAK window as minutes from the
+// start of now's day; the end may pass midnight (≥ 1440).
+func touWindowMinutes(now time.Time) (startMin, endMin int) {
+	totalMin := now.Hour()*60 + now.Minute()
+	return totalMin / 30 * 30, (totalMin + 60 + 15) / 30 * 30
+}
+
+// touOnPeakEnd is when the ON_PEAK window of a tariff built at now ends.
+func touOnPeakEnd(now time.Time) time.Time {
+	_, endMin := touWindowMinutes(now)
+	return now.Truncate(time.Minute).Add(time.Duration(endMin-now.Hour()*60-now.Minute()) * time.Minute)
+}
+
+// touRefreshDue reports whether the discharge tariff ending at end needs re-sending.
+func touRefreshDue(now, end time.Time) bool {
+	return !now.Before(end.Add(-touRefreshLead))
+}
+
 // buildTOUTariff creates a tariff_content_v2 structure with ON_PEAK for ~60 minutes
 // from the current time and SUPER_OFF_PEAK for the remaining hours.
 // Start rounds down to nearest 30min, end rounds to nearest 30min from now+60min.
 // Wrapping (toHour < fromHour) is valid and covers the full 24 hours.
 func buildTOUTariff(now time.Time) map[string]any {
-	totalMin := now.Hour()*60 + now.Minute()
-	startMin := totalMin / 30 * 30
-	endMin := (totalMin + 60 + 15) / 30 * 30
+	startMin, endMin := touWindowMinutes(now)
 	onPeakStartHour := (startMin / 60) % 24
 	onPeakStartMin := startMin % 60
 	onPeakEndHour := (endMin / 60) % 24
